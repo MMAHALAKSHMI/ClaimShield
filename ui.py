@@ -65,9 +65,9 @@ footer, #MainMenu { visibility: hidden; }
   border-radius: 999px; font-size: 13.5px; animation: fadeUp .6s both; }
 .chips div:nth-child(2) { animation-delay: .1s; } .chips div:nth-child(3) { animation-delay: .2s; } .chips div:nth-child(4) { animation-delay: .3s; }
 .chips b { color: #5eead4; }
-.foot { margin-top: 40px; padding: 18px 24px; border-radius: 16px; background: #0b1f2a; color: #cfe3e0; font-size: 13px;
-  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; animation: fadeUp .6s both; }
-.foot b { color: #5eead4; }
+.foot { margin-top: 48px; padding: 14px 0 6px; border-top: 1px solid #e3e9ee; text-align: center;
+  font-size: 12px; color: #8a9aa5; line-height: 1.7; }
+.foot b { color: #3d5260; font-weight: 600; }
 </style>"""
 
 HERO = """<div class="hero"><div class="orb a"></div><div class="orb b"></div>
@@ -87,11 +87,11 @@ ABOUT_HERO = """<div class="hero" style="padding:30px 40px"><div class="orb a"><
 <div class="hero-row"><div>
  <div style="font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:#5eead4;font-weight:700">About this project</div>
  <h1 style="font-size:34px !important">Built by M Mahalakshmi</h1>
- <div class="tag">PGP, IIM Kozhikode &nbsp;·&nbsp; Information Sciences &nbsp;·&nbsp; Course instructor: Dr. Radhakrishnan Pillai</div>
+ <div class="tag">PGP, IIM Kozhikode &nbsp;·&nbsp; Information Sciences<br>Under the guidance of <b>Dr. Radhakrishnan Pillai</b></div>
 </div></div></div>"""
 
-FOOTER = """<div class="foot"><div><b>🛡️ ClaimShield</b> &nbsp;·&nbsp; Built by <b>M Mahalakshmi</b> &nbsp;·&nbsp; PGP, IIM Kozhikode</div>
-<div>Information Sciences &nbsp;·&nbsp; Dr. Radhakrishnan Pillai &nbsp;·&nbsp; 2026 &nbsp;·&nbsp; Academic prototype — not insurance advice</div></div>"""
+FOOTER = """<div class="foot">🛡️ <b>ClaimShield</b> &nbsp;·&nbsp; Built by <b>M Mahalakshmi</b>, PGP, IIM Kozhikode
+&nbsp;·&nbsp; Under the guidance of <b>Dr. Radhakrishnan Pillai</b>, Information Sciences<br>Academic prototype — not insurance advice</div>"""
 
 
 def results_panel(R, est):
