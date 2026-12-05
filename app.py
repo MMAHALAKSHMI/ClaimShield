@@ -1,0 +1,353 @@
+"""ClaimShield — know your insurance rejection before you're discharged.
+Streamlit app: upload policy + hospital estimate -> AI reads both -> rules engine + Random Forest -> risk report."""
+import io
+from pathlib import Path
+
+import altair as alt
+import pymupdf as fitz  # PyMuPDF
+import pandas as pd
+import streamlit as st
+
+import ai
+import ml
+from engine import CATS, analyze, categorize, fmt, keyword_estimate, keyword_policy, with_room
+
+st.set_page_config(page_title="ClaimShield", page_icon="🛡️", layout="wide")
+HERE = Path(__file__).parent
+SAMPLES = HERE / "samples"
+
+st.markdown("""<style>
+.block-container{padding-top:2.2rem;max-width:1250px}
+h1{letter-spacing:-.5px}
+.kpi{border-radius:14px;padding:16px 18px;background:#0b1f2a;color:#fff;height:100%}
+.kpi .l{font-size:12px;text-transform:uppercase;letter-spacing:.8px;opacity:.7}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.6px}
+.kpi .s{font-size:13px;opacity:.75}.kpi.red{background:#c2410c}.kpi.green{background:#15803d}
+.clause{font-size:12.5px;color:#6b7f8c;font-style:italic;margin-top:-6px}
+.step{font-size:13px;color:#3d5260}.step b{font-family:monospace;color:#0f766e}
+</style>""", unsafe_allow_html=True)
+
+
+# ---------------- cached resources ----------------
+@st.cache_resource(show_spinner="Training the Random Forest on labelled claims …")
+def get_model():
+    rf, metrics, imp = ml.train()
+    return ml.make_scorer(rf), metrics, imp
+
+
+@st.cache_data
+def get_claims():
+    return ml.make_claims()
+
+
+scorer, METRICS, IMPORTANCE = get_model()
+try:
+    API_KEY = st.secrets.get("GEMINI_API_KEY", "")
+    MODEL = st.secrets.get("GEMINI_MODEL", None)
+except Exception:  # no secrets file (e.g. running locally without a key)
+    API_KEY, MODEL = "", None
+
+
+# ---------------- PDF reading ----------------
+def pdf_text(data):
+    """Text with table rows kept on one line (words grouped by their y position)."""
+    out = []
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        for page in doc:
+            rows = {}
+            for w in page.get_text("words"):
+                rows.setdefault(round(w[1] / 3), []).append(w)
+            for y in sorted(rows):
+                out.append(" ".join(w[4] for w in sorted(rows[y], key=lambda w: w[0])))
+        n = doc.page_count
+    return "\n".join(out), n
+
+
+def ocr_text(data):
+    import pytesseract
+    from PIL import Image
+    txt = []
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        for page in list(doc)[:3]:
+            pix = page.get_pixmap(dpi=200)
+            txt.append(pytesseract.image_to_string(Image.open(io.BytesIO(pix.tobytes("png")))))
+    return "\n".join(txt)
+
+
+def read_documents(pol_bytes, est_bytes, status):
+    readby = {}
+    status.write("**01 · READ** — extracting text from both PDFs")
+    pol_txt, pol_pages = pdf_text(pol_bytes)
+    est_txt, _ = pdf_text(est_bytes)
+    scanned = len(est_txt.replace(" ", "").replace("\n", "")) < 60
+    status.write(f"Policy: {pol_pages} page(s), {len(pol_txt):,} characters · Estimate: {'scanned image' if scanned else 'typed PDF'}")
+
+    status.write("**02 · UNDERSTAND** — turning the policy into a rules table")
+    policy = estimate = None
+    if API_KEY:
+        try:
+            data, used = ai.extract("policy", pol_bytes, API_KEY, MODEL)
+            policy = ai.clean_policy(data); readby["policy"] = f"AI · {used}"
+        except Exception as e:
+            status.write(f"AI policy reading failed ({str(e)[:80]}) — using keyword reader")
+        try:
+            data, used = ai.extract("estimate", est_bytes, API_KEY, MODEL)
+            estimate = ai.clean_estimate(data, categorize)
+            if estimate["items"]:
+                readby["estimate"] = f"AI {'vision OCR' if scanned else ''} · {used}".replace("  ", " ")
+            else:
+                estimate = None
+        except Exception as e:
+            status.write(f"AI estimate reading failed ({str(e)[:80]}) — using backup reader")
+    if not policy:
+        policy = keyword_policy(pol_txt); readby["policy"] = "Keyword reader (backup)"
+    if not estimate:
+        txt = est_txt
+        if scanned:
+            status.write("Running Tesseract OCR on the scanned estimate …")
+            try:
+                txt = ocr_text(est_bytes)
+            except Exception as e:
+                status.write(f"OCR unavailable: {e}")
+        estimate = ai.clean_estimate(keyword_estimate(txt), categorize)
+        readby["estimate"] = "Tesseract OCR + keyword reader" if scanned else "Keyword reader (backup)"
+    status.write("**03 · PREDICT** — applying rules to each line item and scoring with the Random Forest")
+    return policy, estimate, readby
+
+
+# ---------------- header ----------------
+st.markdown("# 🛡️ ClaimShield")
+st.markdown("##### Know your insurance rejection **before** you're discharged")
+tab_check, tab_ins, tab_how = st.tabs(["🔍 Check my estimate", "📊 Insights", "⚙️ How it works"])
+
+# ================= CHECK =================
+with tab_check:
+    c1, c2, c3 = st.columns(3, gap="medium")
+    pol_samples = {"SecureHealth Classic (sample)": "Policy_SecureHealth_Classic.pdf", "CareFirst Silver (sample)": "Policy_CareFirst_Silver.pdf"}
+    est_samples = {"Gallbladder surgery (sample)": "Estimate_Gallbladder_Surgery.pdf",
+                   "Gallbladder surgery — scanned copy (sample)": "Estimate_Gallbladder_Surgery_SCANNED.pdf",
+                   "Cataract surgery (sample)": "Estimate_Cataract_Surgery.pdf"}
+    with c1:
+        st.markdown("**01 · Health policy wording**")
+        up_pol = st.file_uploader("Upload policy PDF", type=["pdf"], key="up_pol")
+        s_pol = st.selectbox("…or use a sample policy", ["—"] + list(pol_samples), key="s_pol")
+    with c2:
+        st.markdown("**02 · Hospital cost estimate**")
+        up_est = st.file_uploader("Upload estimate PDF (typed or scanned)", type=["pdf"], key="up_est")
+        s_est = st.selectbox("…or use a sample estimate", ["—"] + list(est_samples), key="s_est")
+    with c3:
+        st.markdown("**03 · About you**")
+        years = st.number_input("Policy held for (years)", 0.0, 40.0, 4.0, 0.5)
+        age = st.number_input("Patient age", 0, 110, 46)
+        insurer_type = st.selectbox("Insurer type", ["Public sector", "Private general", "Standalone health"], index=1)
+        ped = st.checkbox("Treatment is for a pre-existing disease")
+
+    b1, b2, b3 = st.columns([1.2, 1.6, 3])
+    run = b1.button("Analyse my estimate →", type="primary", use_container_width=True)
+    demo = b2.button("⚡ One-click demo (sample policy + gallbladder estimate)", use_container_width=True)
+    b3.caption("🟢 AI reading is ON (Google Gemini)" if API_KEY else "🟡 AI key not set — using the built-in keyword reader + OCR")
+
+    def get_bytes(upload, sample_name, table):
+        if upload is not None:
+            return upload.getvalue(), upload.name
+        if sample_name != "—":
+            f = table[sample_name]
+            return (SAMPLES / f).read_bytes(), f
+        return None, None
+
+    if demo:
+        pol = ((SAMPLES / "Policy_SecureHealth_Classic.pdf").read_bytes(), "Policy_SecureHealth_Classic.pdf")
+        est = ((SAMPLES / "Estimate_Gallbladder_Surgery.pdf").read_bytes(), "Estimate_Gallbladder_Surgery.pdf")
+        run = True
+    else:
+        pol, est = get_bytes(up_pol, s_pol, pol_samples), get_bytes(up_est, s_est, est_samples)
+
+    if run:
+        if not (pol[0] and est[0]):
+            st.warning("Please upload (or pick a sample for) both the policy and the estimate.")
+        else:
+            with st.status("Analysing …", expanded=True) as status:
+                policy, estimate, readby = read_documents(pol[0], est[0], status)
+                if not estimate["items"]:
+                    status.update(label="Couldn't find line items in the estimate", state="error")
+                    st.stop()
+                status.write("**04 · SHOW** — building your risk report")
+                status.update(label=f"Done · policy read by {readby['policy']} · estimate read by {readby['estimate']}", state="complete", expanded=False)
+            st.session_state.pop("items_editor", None)
+            st.session_state.update(policy=policy, est=estimate, readby=readby, files=(pol[1], est[1]), what=None)
+
+    if "policy" in st.session_state:
+        policy, est, readby = st.session_state.policy, st.session_state.est, st.session_state.readby
+        ctx = {"years_held": years, "age": age, "insurer_type": ["Public sector", "Private general", "Standalone health"].index(insurer_type), "pre_existing": ped}
+        R = analyze(policy, est, ctx, scorer)
+        pct = round(100 * R["at_risk"] / R["total"]) if R["total"] else 0
+
+        st.divider()
+        k1, k2, k3, k4 = st.columns([1.3, 1, 1, 1])
+        k1.markdown(f"<div class='kpi'><div class='l'>Patient & treatment</div><div style='font-weight:700;font-size:17px'>{est.get('procedure') or 'Hospitalisation'}</div>"
+                    f"<div class='s'>{est.get('patient') or ''}<br>{est.get('hospital') or ''}</div></div>", unsafe_allow_html=True)
+        k2.markdown(f"<div class='kpi'><div class='l'>Hospital estimate</div><div class='v'>₹{fmt(R['total'])}</div>"
+                    f"<div class='s'>{R['days']} day(s){' · room ₹' + fmt(R['rent']) + '/day' if R['rent'] else ''}</div></div>", unsafe_allow_html=True)
+        k3.markdown(f"<div class='kpi'><div class='l'>Insurer likely pays</div><div class='v'>₹{fmt(R['payable'])}</div><div class='s'>{100 - pct}% of the bill</div></div>", unsafe_allow_html=True)
+        k4.markdown(f"<div class='kpi {'red' if R['at_risk'] else 'green'}'><div class='l'>At risk — you may pay</div><div class='v'>₹{fmt(R['at_risk'])}</div><div class='s'>{pct}% of the bill</div></div>", unsafe_allow_html=True)
+        st.write("")
+
+        # ---- what-if + actions ----
+        w, a = st.columns(2, gap="large")
+        with w:
+            with st.container(border=True):
+                st.markdown("#### What if I switch rooms?")
+                if R["rent"]:
+                    cap, cur = R["cap"], R["rent"]
+                    st.caption(f"Current room ₹{fmt(cur)}/day" + (f" · your cap ₹{fmt(cap)}/day" if cap else " · no cap in policy"))
+                    default = int(cap if cap and cur > cap else cur)
+                    new = st.slider("Room rent per day (₹)", 500, int(max(cur * 1.5, default + 1000)), default, 500)
+                    alt_R = analyze(policy, with_room(est, new), ctx, scorer)
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("At risk now", f"₹{fmt(R['at_risk'])}")
+                    m2.metric("At risk after switch", f"₹{fmt(alt_R['at_risk'])}")
+                    m3.metric("Rejection avoided", f"₹{fmt(max(0, R['at_risk'] - alt_R['at_risk']))}")
+                    diff = R["total"] - alt_R["total"]
+                    if diff:
+                        st.caption(f"The {'cheaper' if diff > 0 else 'costlier'} room also {'lowers' if diff > 0 else 'raises'} the hospital bill by ₹{fmt(abs(diff))}.")
+                else:
+                    st.caption("No room rent found in the estimate.")
+        with a:
+            with st.container(border=True):
+                st.markdown("#### What to do before admission")
+                by = lambda key: sum(d["amt"] for r in R["rows"] for d in r["ded"] if any(k in d["reason"] for k in key))
+                acts = []
+                if R["wait"]:
+                    acts.append(f"**Waiting period:** {R['wait']['condition']} isn't covered until {int(R['wait']['months'])} months of cover. Confirm with the insurer/TPA and arrange ₹{fmt(R['total'])}.")
+                if R["ratio"] < 1:
+                    acts.append(f"**Ask for a room at or below ₹{fmt(R['cap'])}/day.** The room cap triggers ₹{fmt(by(['Room rent', 'Proportionate']))} of cuts on room, doctor, OT and nursing charges.")
+                if by(["Non-payable"]):
+                    acts.append(f"**Keep ₹{fmt(by(['Non-payable']))} ready** for non-payable consumables and admin charges, or check for a consumables add-on.")
+                if R["sub"] and by(["Sub-limit"]):
+                    acts.append(f"**Sub-limit of ₹{fmt(R['sub']['amount'])}** for {R['sub']['procedure']}: ask the hospital for a package within the limit.")
+                if R["copay"]:
+                    acts.append(f"**Co-pay {R['copay']:g}%:** budget ₹{fmt(by(['Co-payment']))} from your pocket.")
+                if not acts:
+                    acts.append("**Looks good.** Nothing in this estimate conflicts with your policy rules.")
+                acts.append("Get **cashless pre-authorisation** at least 48 hours before a planned admission.")
+                st.markdown("\n".join(f"{i}. {t}" for i, t in enumerate(acts, 1)))
+
+        # ---- line items ----
+        with st.container(border=True):
+            st.markdown("#### Line-by-line risk report")
+            st.caption(f"Estimate read by {readby['estimate']} · Status combines the rule calculation (₹ at risk) with the Random Forest rejection probability. Change a category to re-check.")
+            icon = {"Safe": "🟢 Safe", "Check": "🟡 Check", "Likely rejected": "🔴 Likely rejected"}
+            df = pd.DataFrame([{"Item": r["description"], "Category": CATS[r["category"]], "Amount (₹)": r["amount"],
+                                "Status": icon[r["status"]], "ML rejection risk": r["prob"], "₹ at risk": r["at_risk"],
+                                "Why": " · ".join(f"{d['reason']}: ₹{fmt(d['amt'])}" for d in r["ded"]) or "Covered"} for r in R["rows"]])
+            edited = st.data_editor(df, hide_index=True, use_container_width=True, disabled=["Item", "Amount (₹)", "Status", "ML rejection risk", "₹ at risk", "Why"],
+                                    column_config={"Category": st.column_config.SelectboxColumn(options=list(CATS.values()), width="medium"),
+                                                   "Amount (₹)": st.column_config.NumberColumn(format="%d"),
+                                                   "₹ at risk": st.column_config.NumberColumn(format="%d"),
+                                                   "ML rejection risk": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent"),
+                                                   "Why": st.column_config.TextColumn(width="large")}, key="items_editor")
+            inv = {v: k for k, v in CATS.items()}
+            changed = False
+            for i, c in enumerate(edited["Category"]):
+                if inv[c] != est["items"][i]["category"]:
+                    est["items"][i]["category"] = inv[c]; changed = True
+            if changed:
+                st.rerun()
+            st.markdown(f"**Total: ₹{fmt(R['total'])} · At risk: ₹{fmt(R['at_risk'])}**")
+            with st.expander("Policy clauses behind each cut"):
+                seen = set()
+                for r in R["rows"]:
+                    for d in r["ded"]:
+                        key = d["reason"].split(":")[0].split(" ₹")[0]
+                        if d["clause"] and key not in seen:
+                            seen.add(key); st.markdown(f"**{d['reason']}** — _“{d['clause'][:220]}”_")
+
+        # ---- rules ----
+        with st.container(border=True):
+            st.markdown(f"#### Rules extracted from your policy  \n<span style='font-size:13px;color:#0f766e'>Policy read by {readby['policy']} — values are editable</span>", unsafe_allow_html=True)
+            cl = policy.get("clauses") or {}
+            q = lambda k: st.markdown(f"<div class='clause'>“{cl[k][:200]}”</div>", unsafe_allow_html=True) if cl.get(k) else None
+            r1, r2, r3 = st.columns(3)
+            with r1:
+                st.markdown(f"**{policy.get('plan') or policy.get('insurer') or 'Your policy'}**")
+                si = st.number_input("Sum insured (₹)", 0, 100_000_000, int(policy.get("sum_insured") or 0), 50000)
+                cop = st.number_input("Co-payment (%)", 0, 100, int(policy.get("copay_pct") or 0)); q("copay")
+            with r2:
+                types = {"none": "No cap", "amount": "₹ per day", "percent_si": "% of sum insured per day"}
+                ct = st.selectbox("Room-rent cap", list(types), format_func=types.get, index=list(types).index(policy["room_cap"]["type"]))
+                cv = st.number_input("Cap value", 0.0, 1_000_000.0, float(policy["room_cap"]["value"] or 0)); q("room")
+                if R["cap"]:
+                    st.caption(f"= ₹{fmt(R['cap'])} per day")
+            with r3:
+                prop = st.checkbox("Proportionate deduction applies", policy.get("proportionate_deduction", True)); q("proportionate")
+                cons = st.checkbox("Consumables are NOT payable", policy.get("consumables_excluded", False)); q("consumables")
+            new_vals = {"sum_insured": si or None, "copay_pct": cop, "room_cap": {"type": ct, "value": cv or None},
+                        "proportionate_deduction": prop, "consumables_excluded": cons}
+            if any(policy.get(k) != v for k, v in new_vals.items()):
+                policy.update(new_vals); st.rerun()
+            x1, x2, x3 = st.columns(3)
+            x1.markdown("**Waiting periods**  \n" + ("  \n".join(f"{w['condition']} · {int(w['months'])} mo" for w in policy["waiting_periods"]) or "None found")
+                        + (f"  \nPre-existing · {int(policy['ped_months'])} mo" if policy.get("ped_months") else ""))
+            x2.markdown("**Sub-limits**  \n" + ("  \n".join(f"{s['procedure']} · ₹{fmt(s['amount'])}" for s in policy["sublimits"]) or "None found"))
+            x3.markdown("**This claim**  \n" + ("⚠️ In waiting period" if R["wait"] else "Waiting period: clear") + "  \n"
+                        + (f"Sub-limit ₹{fmt(R['sub']['amount'])} applies" if R["sub"] else "No sub-limit applies") + "  \n"
+                        + (f"Room over cap: insurer pays {R['ratio'] * 100:.1f}%" if R["ratio"] < 1 else "Room within cap"))
+
+# ================= INSIGHTS =================
+with tab_ins:
+    st.markdown("### Where the money is lost — rejection patterns across 3,000 claims")
+    st.caption("Labelled synthetic claims built on Indian policy rules (room-rent caps, IRDAI non-payable list, co-pay, sub-limits, waiting periods). Download the CSV for Power BI.")
+    df = get_claims()
+    claims = df.groupby("claim_id").agg(billed=("billed", "first"), lost=("amount_lost", "sum"), ins=("insurer_type", "first"), room=("room_type", "first")).reset_index()
+    claims["pct"] = claims.lost / claims.billed * 100
+    k = st.columns(4)
+    k[0].metric("Claims analysed", f"{len(claims):,}")
+    k[1].metric("Had at least one deduction", f"{(claims.lost > 0).mean() * 100:.1f}%")
+    k[2].metric("Average lost per claim", f"₹{fmt(claims.lost.mean())}")
+    k[3].metric("Share of bill lost (avg)", f"{claims.pct.mean():.1f}%")
+    g1, g2 = st.columns(2)
+    reason = df.groupby("reason", as_index=False).amount_lost.sum()
+    reason["crore"] = reason.amount_lost / 1e7
+    g1.markdown("**₹ lost by reason (₹ crore)**")
+    g1.altair_chart(alt.Chart(reason).mark_bar(color="#0f766e", cornerRadiusEnd=4).encode(
+        x=alt.X("crore:Q", title="₹ crore"), y=alt.Y("reason:N", sort="-x", title=None, axis=alt.Axis(labelLimit=220)), tooltip=["reason", alt.Tooltip("crore:Q", format=".2f")]).properties(height=280), use_container_width=True)
+    rooms = ["General ward", "Twin sharing", "Single private", "Deluxe", "ICU"]
+    by_room = claims.groupby("room", as_index=False).pct.mean()
+    g2.markdown("**% of bill lost, by room type**")
+    g2.altair_chart(alt.Chart(by_room).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("room:N", sort=rooms, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("pct:Q", title="% of bill"),
+        color=alt.Color("room:N", scale=alt.Scale(domain=rooms, range=["#99d5cd", "#5fbfb2", "#14b8a6", "#c2410c", "#9a3412"]), legend=None), tooltip=["room", alt.Tooltip("pct:Q", format=".1f")]).properties(height=280), use_container_width=True)
+    g3, g4 = st.columns(2)
+    by_ins = claims.groupby("ins", as_index=False).lost.mean()
+    g3.markdown("**Average ₹ lost per claim, by insurer type**")
+    g3.altair_chart(alt.Chart(by_ins).mark_bar(color="#0b1f2a", cornerRadiusEnd=4, size=60).encode(
+        x=alt.X("ins:N", title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("lost:Q", title="₹"), tooltip=["ins", alt.Tooltip("lost:Q", format=",.0f")]).properties(height=260), use_container_width=True)
+    with g4:
+        st.markdown("**The ML model — Random Forest**")
+        st.caption(f"{METRICS['trees']} trees · depth {METRICS['max_depth']} · trained on {METRICS['train_rows']:,} labelled line items, tested on {METRICS['test_rows']:,}")
+        m = st.columns(2)
+        m[0].metric("Accuracy", f"{METRICS['accuracy'] * 100:.1f}%")
+        m[1].metric("AUC", f"{METRICS['auc']:.3f}")
+        imp = IMPORTANCE.head(7)
+        st.altair_chart(alt.Chart(imp).mark_bar(color="#14b8a6", cornerRadiusEnd=4).encode(
+            x=alt.X("importance:Q", title="Feature importance", axis=alt.Axis(format="%")), y=alt.Y("feature:N", sort="-x", title=None, axis=alt.Axis(labelLimit=200, labelOverlap=False))).properties(height=230), use_container_width=True)
+    st.download_button("⬇️ Download claims data (CSV for Power BI)", df.to_csv(index=False), "claims_synthetic.csv", "text/csv")
+
+# ================= HOW =================
+with tab_how:
+    st.markdown("### How ClaimShield works")
+    h = st.columns(4)
+    steps = [("01 · READ", "OCR & text extraction", "PyMuPDF pulls text from typed PDFs. Scanned pages are read by Gemini's vision model, with Tesseract OCR as the offline backup."),
+             ("02 · UNDERSTAND", "LLM (GenAI)", "Google Gemini turns a long policy into a rules table — room cap, proportionate deduction, exclusions, waiting periods, sub-limits, co-pay — with the exact clause. A keyword reader is the fallback."),
+             ("03 · PREDICT", "Rules engine + ML", "Applies the rules to every line item to compute ₹ at risk; a scikit-learn Random Forest trained on labelled claims scores each item's rejection probability."),
+             ("04 · SHOW", "Streamlit web app", "Risk report with Safe / Check / Likely rejected, the clause behind each cut, a “switch room” simulator and an analytics view.")]
+    for col, (n, t, d) in zip(h, steps):
+        with col.container(border=True):
+            st.markdown(f"<span style='color:#0f766e;font-family:monospace;font-size:12px'>{n}</span>", unsafe_allow_html=True)
+            st.markdown(f"**{t}**")
+            st.caption(d)
+    with st.container(border=True):
+        st.markdown("**Why bills get cut — the four traps**")
+        t1, t2 = st.columns(2)
+        t1.markdown("- **Room-rent cap → proportionate cut:** a room above your cap cuts doctor, OT and nursing charges in the same ratio.\n- **Non-payable consumables:** gloves, PPE kits, syringes, admission kits, registration charges.")
+        t2.markdown("- **Waiting periods & sub-limits:** cataract, hernia, gallbladder, joint replacement often carry 2–4 year waits and caps.\n- **Co-pay:** a fixed % of every admissible claim that you pay yourself.")
+    st.caption("IIM Kozhikode · Information Systems group project · Prototype for demonstration. Sample insurer and hospitals are fictional. Not insurance advice.")
