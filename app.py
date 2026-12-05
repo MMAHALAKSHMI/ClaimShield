@@ -8,23 +8,18 @@ import pymupdf as fitz  # PyMuPDF
 import pandas as pd
 import streamlit as st
 
+import streamlit.components.v1 as components
+
 import ai
 import ml
+import ui
 from engine import CATS, analyze, categorize, fmt, keyword_estimate, keyword_policy, with_room
 
 st.set_page_config(page_title="ClaimShield", page_icon="🛡️", layout="wide")
 HERE = Path(__file__).parent
 SAMPLES = HERE / "samples"
 
-st.markdown("""<style>
-.block-container{padding-top:2.2rem;max-width:1250px}
-h1{letter-spacing:-.5px}
-.kpi{border-radius:14px;padding:16px 18px;background:#0b1f2a;color:#fff;height:100%}
-.kpi .l{font-size:12px;text-transform:uppercase;letter-spacing:.8px;opacity:.7}.kpi .v{font-size:30px;font-weight:800;letter-spacing:-.6px}
-.kpi .s{font-size:13px;opacity:.75}.kpi.red{background:#c2410c}.kpi.green{background:#15803d}
-.clause{font-size:12.5px;color:#6b7f8c;font-style:italic;margin-top:-6px}
-.step{font-size:13px;color:#3d5260}.step b{font-family:monospace;color:#0f766e}
-</style>""", unsafe_allow_html=True)
+st.markdown(ui.CSS, unsafe_allow_html=True)
 
 
 # ---------------- cached resources ----------------
@@ -115,8 +110,7 @@ def read_documents(pol_bytes, est_bytes, status):
 
 
 # ---------------- header ----------------
-st.markdown("# 🛡️ ClaimShield")
-st.markdown("##### Know your insurance rejection **before** you're discharged")
+st.markdown(ui.HERO, unsafe_allow_html=True)
 tab_check, tab_ins, tab_how = st.tabs(["🔍 Check my estimate", "📊 Insights", "⚙️ How it works"])
 
 # ================= CHECK =================
@@ -127,15 +121,15 @@ with tab_check:
                    "Gallbladder surgery — scanned copy (sample)": "Estimate_Gallbladder_Surgery_SCANNED.pdf",
                    "Cataract surgery (sample)": "Estimate_Cataract_Surgery.pdf"}
     with c1:
-        st.markdown("**01 · Health policy wording**")
+        st.markdown("<div class='sec'>Step 01</div><b style='font-size:17px'>Health policy wording</b>", unsafe_allow_html=True)
         up_pol = st.file_uploader("Upload policy PDF", type=["pdf"], key="up_pol")
         s_pol = st.selectbox("…or use a sample policy", ["—"] + list(pol_samples), key="s_pol")
     with c2:
-        st.markdown("**02 · Hospital cost estimate**")
+        st.markdown("<div class='sec'>Step 02</div><b style='font-size:17px'>Hospital cost estimate</b>", unsafe_allow_html=True)
         up_est = st.file_uploader("Upload estimate PDF (typed or scanned)", type=["pdf"], key="up_est")
         s_est = st.selectbox("…or use a sample estimate", ["—"] + list(est_samples), key="s_est")
     with c3:
-        st.markdown("**03 · About you**")
+        st.markdown("<div class='sec'>Step 03</div><b style='font-size:17px'>About you</b>", unsafe_allow_html=True)
         years = st.number_input("Policy held for (years)", 0.0, 40.0, 4.0, 0.5)
         age = st.number_input("Patient age", 0, 110, 46)
         insurer_type = st.selectbox("Insurer type", ["Public sector", "Private general", "Standalone health"], index=1)
@@ -144,7 +138,7 @@ with tab_check:
     b1, b2, b3 = st.columns([1.2, 1.6, 3])
     run = b1.button("Analyse my estimate →", type="primary", use_container_width=True)
     demo = b2.button("⚡ One-click demo (sample policy + gallbladder estimate)", use_container_width=True)
-    b3.caption("🟢 AI reading is ON (Google Gemini)" if API_KEY else "🟡 AI key not set — using the built-in keyword reader + OCR")
+    b3.markdown("<span class='ai-pill on'><i></i>AI reading is ON · Google Gemini</span>" if API_KEY else "<span class='ai-pill off'><i></i>AI key not set — using keyword reader + OCR</span>", unsafe_allow_html=True)
 
     def get_bytes(upload, sample_name, table):
         if upload is not None:
@@ -182,14 +176,8 @@ with tab_check:
         pct = round(100 * R["at_risk"] / R["total"]) if R["total"] else 0
 
         st.divider()
-        k1, k2, k3, k4 = st.columns([1.3, 1, 1, 1])
-        k1.markdown(f"<div class='kpi'><div class='l'>Patient & treatment</div><div style='font-weight:700;font-size:17px'>{est.get('procedure') or 'Hospitalisation'}</div>"
-                    f"<div class='s'>{est.get('patient') or ''}<br>{est.get('hospital') or ''}</div></div>", unsafe_allow_html=True)
-        k2.markdown(f"<div class='kpi'><div class='l'>Hospital estimate</div><div class='v'>₹{fmt(R['total'])}</div>"
-                    f"<div class='s'>{R['days']} day(s){' · room ₹' + fmt(R['rent']) + '/day' if R['rent'] else ''}</div></div>", unsafe_allow_html=True)
-        k3.markdown(f"<div class='kpi'><div class='l'>Insurer likely pays</div><div class='v'>₹{fmt(R['payable'])}</div><div class='s'>{100 - pct}% of the bill</div></div>", unsafe_allow_html=True)
-        k4.markdown(f"<div class='kpi {'red' if R['at_risk'] else 'green'}'><div class='l'>At risk — you may pay</div><div class='v'>₹{fmt(R['at_risk'])}</div><div class='s'>{pct}% of the bill</div></div>", unsafe_allow_html=True)
-        st.write("")
+        h, panel = ui.results_panel(R, est)
+        components.html(panel, height=h)
 
         # ---- what-if + actions ----
         w, a = st.columns(2, gap="large")
