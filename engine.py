@@ -215,7 +215,9 @@ def matches(cond, proc):
 def cap_value(cap, si):
     if not cap or cap.get("type") == "none" or not cap.get("value"):
         return None
-    return (si or 0) * cap["value"] / 100 if cap["type"] == "percent_si" else cap["value"]
+    if cap["type"] == "percent_si":
+        return si * cap["value"] / 100 if si else None  # can't compute without the sum insured -> treated as unconfirmed
+    return cap["value"]
 
 
 def analyze(policy, est, ctx, scorer=None):
@@ -224,13 +226,17 @@ def analyze(policy, est, ctx, scorer=None):
     Rules marked 'unknown' never reduce risk silently: they flag the items they could affect."""
     status = {k: "unknown" for k in RULE_KEYS}
     status.update(policy.get("status") or {})
+    for key in ("room_cap", "icu_cap"):  # a %-of-sum-insured cap with no sum insured cannot be applied
+        c = policy.get(key) or {}
+        if c.get("type") == "percent_si" and c.get("value") and not policy.get("sum_insured"):
+            status[key] = "unknown"
     si = policy.get("sum_insured")
     avail = ctx.get("available_si")  # None = not provided (use full SI); 0 = coverage exhausted
     if avail is None:
         avail = si
     cap = cap_value(policy.get("room_cap"), si)
     icu_cap = cap_value(policy.get("icu_cap"), si)
-    items = [dict(i) for i in est["items"]]
+    items = [dict(i, amount=max(0.0, float(i.get("amount") or 0))) for i in est["items"]]  # no negative amounts
     days = est.get("days") or 1
     icu_days = est.get("icu_days") or days
     rent = est.get("room_rent_per_day")
@@ -266,6 +272,7 @@ def analyze(policy, est, ctx, scorer=None):
     if sc and ctx.get("age") and ctx["age"] >= sc.get("age", 999):
         copay = copay + sc["pct"] if sc.get("additional") else max(copay, sc["pct"])
         senior_applied = True
+    copay = min(max(copay, 0.0), 100.0)  # a co-payment can never exceed the bill
 
     for it in items:
         d, flags = [], []
@@ -290,7 +297,8 @@ def analyze(policy, est, ctx, scorer=None):
                 d.append({"reason": f"Proportionate cut {100 * (1 - ratio):.1f}% (linked to room)", "amt": it["amount"] * (1 - ratio),
                           "clause": cl.get("proportionate") or cl.get("room", "")})
             if cat in ("room", "linked") and status.get("room_cap") == "unknown" and not cap:
-                flags.append("Room-rent cap not confirmed in policy — verify")
+                flags.append("Room-rent cap not confirmed in policy — verify" if (policy.get("room_cap") or {}).get("type") != "percent_si"
+                             else "Room cap is a % of sum insured, but the sum insured is missing — verify")
             if cat in ("consumable", "admin") and status.get("consumables") == "unknown" and not d:
                 flags.append("Consumables / non-payable rules not confirmed — verify")
         it["ded"], it["flags"] = d, flags
@@ -307,6 +315,8 @@ def analyze(policy, est, ctx, scorer=None):
 
     # claim-wide rules that could not be confirmed: never call an item eligible
     global_unknown = [RULE_LABELS[k] for k in ("initial_waiting", "waiting", "copay", "sublimits") if status.get(k) == "unknown"]
+    if (ctx.get("age") or 0) >= 60 and status.get("senior_copay") == "unknown" and not senior_applied:
+        global_unknown.append(RULE_LABELS["senior_copay"])  # seniors: an unconfirmed age-based co-pay matters
     if global_unknown and not wait:
         for i in items:
             i["flags"].append("Not confirmed: " + ", ".join(global_unknown).lower())
@@ -340,7 +350,7 @@ def analyze(policy, est, ctx, scorer=None):
                 i["ded"].append({"reason": f"Co-payment {copay:g}%" + (" (incl. age-based)" if senior_applied else ""), "amt": l * copay / 100, "clause": cl.get("copay", "")})
 
     for i in items:
-        i["at_risk"] = round(sum(x["amt"] for x in i["ded"]))
+        i["at_risk"] = min(i["amount"], sum(x["amt"] for x in i["ded"]))  # full precision; rounded only for display
         cat = "linked" if i["category"] == "icu" else i["category"]
         feats = {"cat": cat, "excluded": int(any("Non-payable" in x["reason"] for x in i["ded"])),
                  "room_over_cap": max(0.0, rent / cap - 1) if cap and rent else 0.0, "waiting": int(bool(wait)),
@@ -350,10 +360,10 @@ def analyze(policy, est, ctx, scorer=None):
         # Contractual status comes ONLY from the rules engine; the ML score is shown separately and never changes it
         share = i["at_risk"] / i["amount"] if i["amount"] else 0
         i["status"] = ("Potentially non-payable" if share >= 0.995 else
-                       "Partially payable" if i["at_risk"] > 0 else
+                       "Partially payable" if i["at_risk"] > 0.005 else
                        "Verification required" if i["flags"] else "Eligible under verified rules")
-    at_risk = sum(i["at_risk"] for i in items)
-    unknowns = [RULE_LABELS[k] for k in RULE_KEYS if status.get(k) == "unknown" and k != "senior_copay"]
+    at_risk = round(sum(i["at_risk"] for i in items), 2)
+    unknowns = [RULE_LABELS[k] for k in RULE_KEYS if status.get(k) == "unknown" and (k != "senior_copay" or (ctx.get("age") or 0) >= 60)]
     stated = est.get("stated_total")
     recon = None if not stated else {"stated": stated, "sum": total, "diff": stated - total, "ok": abs(stated - total) <= max(1, 0.005 * stated)}
     return {"rows": items, "total": total, "at_risk": at_risk, "payable": total - at_risk, "cap": cap, "icu_cap": icu_cap, "rent": rent,

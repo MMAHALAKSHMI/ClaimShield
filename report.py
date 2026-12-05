@@ -107,7 +107,7 @@ def pdf_report(R, est, policy, readby, ctx):
     for i, r in enumerate(R["rows"], 1):
         why = "; ".join([_txt(d["reason"]) for d in r["ded"]] + [_txt(f) for f in r.get("flags", [])]) or "Covered"
         rows.append([Paragraph(f"{_txt(r['description'])}<br/><font size='7' color='#6b7f8c'>{why}</font>", ParagraphStyle("c", parent=B, fontSize=8.2, leading=10)),
-                     CATS[r["category"]], fmt(r["amount"]), st_short[r["status"]], f"{r['prob'] * 100:.0f}%", fmt(r["at_risk"]) if r["at_risk"] else "-"])
+                     CATS[r["category"]], fmt(r["amount"]), st_short[r["status"]], f"{r['prob'] * 100:.0f}%", fmt(r["at_risk"]) if r["at_risk"] > 0.5 else "-"])
         style.append(("TEXTCOLOR", (3, i), (3, i), st_col[r["status"]]))
     rows.append(["Total", "", fmt(R["total"]), "", "", fmt(R["at_risk"])])
     style += [("FONT", (0, -1), (-1, -1), "Helvetica-Bold", 8.5)]

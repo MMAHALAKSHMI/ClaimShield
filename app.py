@@ -158,7 +158,7 @@ with tab_check:
     demo = b2.button("⚡ One-click demo (sample policy + gallbladder estimate)", use_container_width=True)
     b3.markdown("<span class='ai-pill on'><i></i>AI reading is ON · Google Gemini</span>" if API_KEY else "<span class='ai-pill off'><i></i>AI key not set — using keyword reader + OCR</span>", unsafe_allow_html=True)
     consent = st.checkbox("I agree that **my uploaded PDFs are sent to Google Gemini**, a third-party AI service, to be read; Google's data-use terms apply to that processing. "
-                          "ClaimShield keeps documents only in this browser session's temporary memory and saves no database copy. "
+                          "ClaimShield keeps documents only in temporary application session memory on its server and saves no database copy. "
                           "If unticked, uploads are read offline by the keyword reader. (The built-in samples are fictional and always use AI.)",
                           value=False, disabled=not API_KEY, key="consent")
 
@@ -273,11 +273,11 @@ with tab_check:
             icon = {"Eligible under verified rules": "🟢 Eligible (verified rules)", "Verification required": "🔎 Verification required",
                     "Partially payable": "🟠 Partially payable", "Potentially non-payable": "🔴 Potentially non-payable"}
             df = pd.DataFrame([{"Item": r["description"], "Category": CATS[r["category"]], "Amount (₹)": r["amount"],
-                                "Status": icon[r["status"]], "Simulated ML risk": r["prob"], "₹ at risk": r["at_risk"],
+                                "Status": icon[r["status"]], "Simulated ML risk": r["prob"], "₹ at risk": round(r["at_risk"]),
                                 "Why": " · ".join([f"{d['reason']}: ₹{fmt(d['amt'])}" for d in r["ded"]] + [f"⚠️ {f}" for f in r["flags"]]) or "Covered"} for r in R["rows"]])
             edited = st.data_editor(df, hide_index=True, use_container_width=True, disabled=["Item", "Status", "Simulated ML risk", "₹ at risk", "Why"],
                                     column_config={"Category": st.column_config.SelectboxColumn(options=list(CATS.values()), width="medium"),
-                                                   "Amount (₹)": st.column_config.NumberColumn(format="%d"),
+                                                   "Amount (₹)": st.column_config.NumberColumn(format="%d", min_value=0, max_value=100_000_000),
                                                    "₹ at risk": st.column_config.NumberColumn(format="%d"),
                                                    "Simulated ML risk": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent"),
                                                    "Why": st.column_config.TextColumn(width="large")}, key="items_editor")
@@ -286,8 +286,8 @@ with tab_check:
             for i, (c, amt) in enumerate(zip(edited["Category"], edited["Amount (₹)"])):
                 if inv[c] != est["items"][i]["category"]:
                     est["items"][i]["category"] = inv[c]; changed = True
-                if amt is not None and float(amt) != est["items"][i]["amount"]:
-                    est["items"][i]["amount"] = float(amt); changed = True
+                if amt is not None and max(0.0, float(amt)) != est["items"][i]["amount"]:
+                    est["items"][i]["amount"] = max(0.0, float(amt)); changed = True
             if changed:
                 st.rerun()
             st.markdown(f"**Total: ₹{fmt(R['total'])} · At risk: ₹{fmt(R['at_risk'])}**")
@@ -407,9 +407,13 @@ with tab_chat:
             with st.spinner("Reading your policy …"):
                 if chat_ai:
                     try:
-                        R0 = analyze(st.session_state.policy, st.session_state.est, {"years_held": years}, None)
+                        R0 = analyze(st.session_state.policy, st.session_state.est,
+                                     {"years_held": years, "age": age, "accident": accident, "pre_existing": ped, "available_si": avail_si}, None)
                         ctx_txt = (f"procedure {st.session_state.est.get('procedure')}, estimate Rs {fmt(R0['total'])}, room Rs {fmt(R0['rent'])}/day for {R0['days']} days, "
-                                   f"policy held {years:g} years, Rs {fmt(R0['at_risk'])} at risk")
+                                   f"policy held {years:g} years, patient age {age}, {'accident case' if accident else 'not an accident'}, "
+                                   f"{'pre-existing disease' if ped else 'not pre-existing'}, "
+                                   f"{'sum insured still available Rs ' + fmt(avail_si) if avail_si is not None else 'no earlier claims this year'}, "
+                                   f"Rs {fmt(R0['at_risk'])} estimated at risk; rules not confirmed: {', '.join(R0['unknowns']) or 'none'}")
                         ans, _ = ai.ask(st.session_state.pol_bytes, chat_hist, q, API_KEY, ctx_txt, MODEL)
                     except Exception as e:
                         ans = None
@@ -506,7 +510,7 @@ with tab_about:
                         "| Rules engine | Python |\n| Rejection model | scikit-learn Random Forest |\n| Web app & hosting | Streamlit Community Cloud |")
         with st.container(border=True):
             st.markdown("#### Data & privacy")
-            st.markdown("- **No database.** Uploaded files are held only in the browser session's temporary memory. With your consent they are sent to Google Gemini for reading, under Google's data-use terms.\n"
+            st.markdown("- **No database.** Uploaded files are held only in temporary application session memory on the server. With your consent they are sent to Google Gemini for reading, under Google's data-use terms.\n"
                         "- The ML model is trained on **labelled synthetic claims** built on Indian policy rules (IRDAI non-payable list, room-rent caps, co-pay, sub-limits, waiting periods).\n"
                         "- Sample insurers, policies and hospitals are **fictional**.")
     with st.container(border=True):
