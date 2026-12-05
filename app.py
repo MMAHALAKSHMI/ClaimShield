@@ -147,15 +147,19 @@ with tab_check:
         insurer_type = st.selectbox("Insurer type", ["Public sector", "Private general", "Standalone health"], index=1)
         ped = st.checkbox("Treatment is for a pre-existing disease")
         accident = st.checkbox("Hospitalisation is due to an accident")
-        avail_si = st.number_input("Sum insured still available this year (₹) — leave 0 if no claims yet", 0, 100_000_000, 0, 10000,
-                                   help="If you have already claimed this policy year, enter the balance (include any restore/recharge benefit).")
+        claimed = st.checkbox("I have already made a claim under this policy this year")
+        avail_si = None
+        if claimed:
+            avail_si = st.number_input("Sum insured still available (₹) — enter 0 if fully used", 0, 100_000_000, 0, 10000,
+                                       help="Balance left this policy year, including any restore/recharge benefit that applies to this treatment.")
 
     b1, b2, b3 = st.columns([1.2, 1.6, 3])
     run = b1.button("Analyse my estimate →", type="primary", use_container_width=True)
     demo = b2.button("⚡ One-click demo (sample policy + gallbladder estimate)", use_container_width=True)
     b3.markdown("<span class='ai-pill on'><i></i>AI reading is ON · Google Gemini</span>" if API_KEY else "<span class='ai-pill off'><i></i>AI key not set — using keyword reader + OCR</span>", unsafe_allow_html=True)
-    consent = st.checkbox("I agree that **my uploaded PDFs are sent to Google Gemini** (a third-party AI service) to be read. Nothing is stored by ClaimShield. "
-                          "If unticked, uploads are read offline by the keyword reader. (Built-in samples are fictional and always use AI.)",
+    consent = st.checkbox("I agree that **my uploaded PDFs are sent to Google Gemini**, a third-party AI service, to be read; Google's data-use terms apply to that processing. "
+                          "ClaimShield keeps documents only in this browser session's temporary memory and saves no database copy. "
+                          "If unticked, uploads are read offline by the keyword reader. (The built-in samples are fictional and always use AI.)",
                           value=False, disabled=not API_KEY, key="consent")
 
     def get_bytes(upload, sample_name, table):
@@ -178,7 +182,8 @@ with tab_check:
             st.warning("Please upload (or pick a sample for) both the policy and the estimate.")
         else:
             with st.status("Analysing …", expanded=True) as status:
-                is_sample = pol[1] in pol_samples.values() and est[1] in est_samples.values()
+                # a sample only if the user picked the built-ins — never inferred from a file name
+                is_sample = bool(demo or (up_pol is None and up_est is None and s_pol != "—" and s_est != "—"))
                 policy, estimate, readby = read_documents(pol[0], est[0], status, use_ai=is_sample or consent)
                 if not estimate["items"]:
                     status.update(label="Couldn't find line items in the estimate", state="error")
@@ -194,7 +199,7 @@ with tab_check:
     if "policy" in st.session_state:
         policy, est, readby = st.session_state.policy, st.session_state.est, st.session_state.readby
         ctx = {"years_held": years, "age": age, "insurer_type": ["Public sector", "Private general", "Standalone health"].index(insurer_type), "pre_existing": ped,
-               "accident": accident, "available_si": avail_si or None}
+               "accident": accident, "available_si": avail_si}
         R = analyze(policy, est, ctx, scorer)
         pct = round(100 * R["at_risk"] / R["total"]) if R["total"] else 0
 
@@ -252,18 +257,21 @@ with tab_check:
                     acts.append(f"**Sub-limit of ₹{fmt(R['sub']['amount'])}** for {R['sub']['procedure']}: ask the hospital for a package within the limit.")
                 if R["copay"]:
                     acts.append(f"**Co-pay {R['copay']:g}%:** budget ₹{fmt(by(['Co-payment']))} from your pocket.")
+                if R["unknowns"]:
+                    acts.append(f"**Verify before relying on this:** confirm {', '.join(R['unknowns']).lower()} with your insurer/TPA — they could not be confirmed from the policy.")
                 if not acts:
-                    acts.append("**Looks good.** Nothing in this estimate conflicts with your policy rules.")
+                    acts.append("**No deductions found under the confirmed policy rules.** The insurer still decides the final claim.")
                 acts.append("Get **cashless pre-authorisation** at least 48 hours before a planned admission.")
                 st.markdown("\n".join(f"{i}. {t}" for i, t in enumerate(acts, 1)))
 
         # ---- line items ----
         with st.container(border=True):
             st.markdown("#### Line-by-line risk report")
-            st.caption(f"Estimate read by {readby['estimate']} · Status combines the rule calculation (₹ at risk) with a Random Forest score. "
-                       "**The ML score is simulated** — the model is trained on synthetic claims, so treat it as indicative, not a prediction from real insurer data. "
+            st.caption(f"Estimate read by {readby['estimate']} · **Status comes only from the policy rules.** "
+                       "The *Simulated ML risk* column is a separate, indicative score from a model trained on synthetic claims — it never changes the status or the ₹ figures. "
                        "Edit a category or amount to re-check.")
-            icon = {"Safe": "🟢 Safe", "Check": "🟡 Check", "Likely rejected": "🔴 Likely rejected"}
+            icon = {"Eligible under verified rules": "🟢 Eligible (verified rules)", "Verification required": "🔎 Verification required",
+                    "Partially payable": "🟠 Partially payable", "Potentially non-payable": "🔴 Potentially non-payable"}
             df = pd.DataFrame([{"Item": r["description"], "Category": CATS[r["category"]], "Amount (₹)": r["amount"],
                                 "Status": icon[r["status"]], "Simulated ML risk": r["prob"], "₹ at risk": r["at_risk"],
                                 "Why": " · ".join([f"{d['reason']}: ₹{fmt(d['amt'])}" for d in r["ded"]] + [f"⚠️ {f}" for f in r["flags"]]) or "Covered"} for r in R["rows"]])
@@ -464,7 +472,7 @@ with tab_how:
     steps = [("01 · READ", "OCR & text extraction", "PyMuPDF pulls text from typed PDFs. Scanned pages are read by Gemini's vision model, with Tesseract OCR as the offline backup."),
              ("02 · UNDERSTAND", "LLM (GenAI)", "Google Gemini turns a long policy into a rules table — room cap, proportionate deduction, exclusions, waiting periods, sub-limits, co-pay — with the exact clause. A keyword reader is the fallback."),
              ("03 · PREDICT", "Rules engine + ML", "Applies the rules to every line item to compute ₹ at risk; a scikit-learn Random Forest trained on simulated labelled claims gives an indicative risk score. Every rule shows whether it was confirmed, not applicable or unknown."),
-             ("04 · SHOW", "Streamlit web app", "Risk report with Safe / Check / Likely rejected, the clause behind each cut, a “switch room” simulator and an analytics view.")]
+             ("04 · SHOW", "Streamlit web app", "Risk report with Eligible / Verification required / Partially payable / Potentially non-payable, the clause behind each cut, a “switch room” simulator and an analytics view.")]
     for col, (n, t, d) in zip(h, steps):
         with col.container(border=True):
             st.markdown(f"<span style='color:#0f766e;font-family:monospace;font-size:12px'>{n}</span>", unsafe_allow_html=True)
@@ -489,7 +497,7 @@ with tab_about:
             st.markdown("#### What ClaimShield does")
             st.markdown("- Reads the **policy** and the **hospital estimate** (typed or scanned)\n"
                         "- Turns the policy into a **rules table** with the exact clause behind each rule\n"
-                        "- Shows **₹ at risk on every line item** with a Safe / Check / Likely rejected flag\n"
+                        "- Shows **₹ at risk on every line item** with a rules-based status (eligible, verify, partially payable, non-payable)\n"
                         "- Lets the patient test **\"what if I switch rooms?\"** before admission")
     with a2:
         with st.container(border=True):
@@ -498,7 +506,7 @@ with tab_about:
                         "| Rules engine | Python |\n| Rejection model | scikit-learn Random Forest |\n| Web app & hosting | Streamlit Community Cloud |")
         with st.container(border=True):
             st.markdown("#### Data & privacy")
-            st.markdown("- **No database, nothing stored.** Uploaded files are processed in memory and discarded when the session ends.\n"
+            st.markdown("- **No database.** Uploaded files are held only in the browser session's temporary memory. With your consent they are sent to Google Gemini for reading, under Google's data-use terms.\n"
                         "- The ML model is trained on **labelled synthetic claims** built on Indian policy rules (IRDAI non-payable list, room-rent caps, co-pay, sub-limits, waiting periods).\n"
                         "- Sample insurers, policies and hospitals are **fictional**.")
     with st.container(border=True):

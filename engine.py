@@ -225,7 +225,9 @@ def analyze(policy, est, ctx, scorer=None):
     status = {k: "unknown" for k in RULE_KEYS}
     status.update(policy.get("status") or {})
     si = policy.get("sum_insured")
-    avail = ctx.get("available_si") or si
+    avail = ctx.get("available_si")  # None = not provided (use full SI); 0 = coverage exhausted
+    if avail is None:
+        avail = si
     cap = cap_value(policy.get("room_cap"), si)
     icu_cap = cap_value(policy.get("icu_cap"), si)
     items = [dict(i) for i in est["items"]]
@@ -233,9 +235,9 @@ def analyze(policy, est, ctx, scorer=None):
     icu_days = est.get("icu_days") or days
     rent = est.get("room_rent_per_day")
     if not rent:
-        r = next((i for i in items if i["category"] == "room"), None)
-        if r:
-            rent = r["amount"] / days
+        room_total = sum(i["amount"] for i in items if i["category"] == "room")  # all room-rent lines together
+        if room_total:
+            rent = room_total / days
     ratio = cap / rent if cap and rent and rent > cap else 1.0
     proc = " ".join([est.get("procedure") or ""] + [i["description"] for i in items])
     years = float(ctx.get("years_held", 5))
@@ -280,11 +282,7 @@ def analyze(policy, est, ctx, scorer=None):
             elif np_hit:
                 d.append({"reason": f"Non-payable item ({np_hit})", "amt": it["amount"], "clause": cl.get("consumables", "")})
             elif cat == "icu":
-                if icu_cap:
-                    allowed = icu_cap * icu_days
-                    if it["amount"] > allowed:
-                        d.append({"reason": f"ICU above ₹{fmt(icu_cap)}/day cap ({icu_days} day(s))", "amt": it["amount"] - allowed, "clause": cl.get("icu", "")})
-                elif status.get("icu_cap") == "unknown":
+                if not icu_cap and status.get("icu_cap") == "unknown":
                     flags.append("ICU limit not confirmed in policy — verify")
             elif ratio < 1 and cat == "room":
                 d.append({"reason": f"Room rent ₹{fmt(rent)}/day above ₹{fmt(cap)} cap", "amt": it["amount"] * (1 - ratio), "clause": cl.get("room", "")})
@@ -296,6 +294,22 @@ def analyze(policy, est, ctx, scorer=None):
             if cat in ("consumable", "admin") and status.get("consumables") == "unknown" and not d:
                 flags.append("Consumables / non-payable rules not confirmed — verify")
         it["ded"], it["flags"] = d, flags
+
+    # ICU cap applies once to ALL ICU lines for the stay, then the excess is shared across those lines
+    icu_lines = [i for i in items if i["category"] == "icu" and not i["ded"]]
+    if icu_cap and icu_lines and not wait:
+        icu_total = sum(i["amount"] for i in icu_lines)
+        excess = icu_total - icu_cap * icu_days
+        if excess > 0:
+            for i in icu_lines:
+                i["ded"].append({"reason": f"ICU above ₹{fmt(icu_cap)}/day cap ({icu_days} day(s), all ICU lines)",
+                                 "amt": excess * i["amount"] / icu_total, "clause": cl.get("icu", "")})
+
+    # claim-wide rules that could not be confirmed: never call an item eligible
+    global_unknown = [RULE_LABELS[k] for k in ("initial_waiting", "waiting", "copay", "sublimits") if status.get(k) == "unknown"]
+    if global_unknown and not wait:
+        for i in items:
+            i["flags"].append("Not confirmed: " + ", ".join(global_unknown).lower())
 
     left = lambda i: i["amount"] - sum(x["amt"] for x in i["ded"])
     admissible = lambda: sum(left(i) for i in items)
@@ -315,10 +329,10 @@ def analyze(policy, est, ctx, scorer=None):
         if adm > sub["amount"]:
             sub_over = adm / sub["amount"] - 1
             spread(adm - sub["amount"], f"Sub-limit: {sub['procedure']} capped at ₹{fmt(sub['amount'])}", cl.get("sublimits", ""))
-    if avail and not wait:
+    if avail is not None and not wait:
         adm = admissible()
         if adm > avail:
-            spread(adm - avail, f"Above available sum insured (₹{fmt(avail)})", "")
+            spread(adm - avail, "Sum insured exhausted" if avail == 0 else f"Above available sum insured (₹{fmt(avail)})", "")
     if copay and not wait:
         for i in items:
             l = left(i)
@@ -333,9 +347,11 @@ def analyze(policy, est, ctx, scorer=None):
                  "sub_over": sub_over, "copay": copay, "share": i["amount"] / total if total else 0,
                  "insurer": ctx.get("insurer_type", 1), "vague": int(bool(re.search(r"misc|sundr|other charges", i["description"], re.I)))}
         i["prob"] = scorer(feats) if scorer else 0.0
+        # Contractual status comes ONLY from the rules engine; the ML score is shown separately and never changes it
         share = i["at_risk"] / i["amount"] if i["amount"] else 0
-        i["status"] = ("Likely rejected" if share >= 0.5 or i["prob"] >= 0.6 else
-                       "Check" if i["at_risk"] > 0 or i["prob"] >= 0.3 or i["flags"] else "Safe")
+        i["status"] = ("Potentially non-payable" if share >= 0.995 else
+                       "Partially payable" if i["at_risk"] > 0 else
+                       "Verification required" if i["flags"] else "Eligible under verified rules")
     at_risk = sum(i["at_risk"] for i in items)
     unknowns = [RULE_LABELS[k] for k in RULE_KEYS if status.get(k) == "unknown" and k != "senior_copay"]
     stated = est.get("stated_total")
@@ -346,8 +362,13 @@ def analyze(policy, est, ctx, scorer=None):
 
 
 def with_room(est, new_rent):
+    """Same estimate at a different room rent. Multiple room-rent lines are scaled together so the room total = new rent x days."""
     days = est.get("days") or 1
     e = dict(est)
     e["room_rent_per_day"] = new_rent
-    e["items"] = [dict(i, amount=new_rent * days) if i["category"] == "room" else dict(i) for i in est["items"]]
+    room_total = sum(i["amount"] for i in est["items"] if i["category"] == "room")
+    f = (new_rent * days / room_total) if room_total else 1
+    e["items"] = [dict(i, amount=i["amount"] * f) if i["category"] == "room" else dict(i) for i in est["items"]]
+    if e.get("stated_total"):
+        e["stated_total"] = None  # the printed total no longer applies to a hypothetical
     return e

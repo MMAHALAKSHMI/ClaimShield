@@ -41,6 +41,8 @@ def _actions(R):
         a.append(f"Sub-limit of {_r(R['sub']['amount'])} for {R['sub']['procedure']}: ask the hospital for a package price within the limit.")
     if R["copay"]:
         a.append(f"Co-pay {R['copay']:g}%: budget {_r(by(['Co-payment']))} from your pocket.")
+    if R.get("unknowns"):
+        a.append(f"Verify before relying on this report: {', '.join(R['unknowns']).lower()} could not be confirmed from the policy.")
     a.append("Get cashless pre-authorisation from the insurer/TPA before a planned admission.")
     return a
 
@@ -96,14 +98,16 @@ def pdf_report(R, est, policy, readby, ctx):
 
     s.append(Paragraph("Line-by-line check", H))
     rows = [["Item", "Category", "Amount", "Status", "Sim. ML", "At risk"]]
-    st_col = {"Safe": colors.HexColor("#15803d"), "Check": colors.HexColor("#b45309"), "Likely rejected": ORANGE}
+    st_col = {"Eligible under verified rules": colors.HexColor("#15803d"), "Verification required": colors.HexColor("#1d4ed8"),
+              "Partially payable": colors.HexColor("#b45309"), "Potentially non-payable": ORANGE}
+    st_short = {"Eligible under verified rules": "Eligible", "Verification required": "Verify", "Partially payable": "Partial", "Potentially non-payable": "Non-payable"}
     style = [("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e6f4f2")),
              ("FONT", (0, 1), (-1, -1), "Helvetica", 8.2), ("ALIGN", (2, 0), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP"),
              ("LINEBELOW", (0, 0), (-1, -1), .3, colors.HexColor("#e3e9ee"))]
     for i, r in enumerate(R["rows"], 1):
         why = "; ".join([_txt(d["reason"]) for d in r["ded"]] + [_txt(f) for f in r.get("flags", [])]) or "Covered"
         rows.append([Paragraph(f"{_txt(r['description'])}<br/><font size='7' color='#6b7f8c'>{why}</font>", ParagraphStyle("c", parent=B, fontSize=8.2, leading=10)),
-                     CATS[r["category"]], fmt(r["amount"]), r["status"], f"{r['prob'] * 100:.0f}%", fmt(r["at_risk"]) if r["at_risk"] else "-"])
+                     CATS[r["category"]], fmt(r["amount"]), st_short[r["status"]], f"{r['prob'] * 100:.0f}%", fmt(r["at_risk"]) if r["at_risk"] else "-"])
         style.append(("TEXTCOLOR", (3, i), (3, i), st_col[r["status"]]))
     rows.append(["Total", "", fmt(R["total"]), "", "", fmt(R["at_risk"])])
     style += [("FONT", (0, -1), (-1, -1), "Helvetica-Bold", 8.5)]
