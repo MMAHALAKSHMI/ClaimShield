@@ -87,8 +87,9 @@ def keyword_policy(text):
     wait_sents = re.findall(r"[^.]*(?:waiting period of|until the expiry of|months of continuous coverage)[^.]*\.(?:[^.]*\.){0,1}", t, re.I)
     for s in wait_sents:
         r = re.search(r"(?:waiting period of|expiry of)\s*(\d+|one|two|three|four)\s*(months?|years?)", s, re.I)
-        if not r or re.search(r"pre-existing", s, re.I):
+        if not r or re.search(r"pre-existing", s[:r.start()][-120:], re.I):
             continue
+        s = s[:r.end() + 400]
         n = WORDNUM.get(r.group(1).lower()) or int(r.group(1))
         months = n * 12 if "year" in r.group(2).lower() else n
         for c in conds:

@@ -12,6 +12,7 @@ import streamlit.components.v1 as components
 
 import ai
 import ml
+import report
 import ui
 from engine import CATS, analyze, categorize, fmt, keyword_estimate, keyword_policy, with_room
 
@@ -111,7 +112,7 @@ def read_documents(pol_bytes, est_bytes, status):
 
 # ---------------- header ----------------
 st.markdown(ui.HERO, unsafe_allow_html=True)
-tab_check, tab_ins, tab_how, tab_about = st.tabs(["🔍 Check my estimate", "📊 Insights", "⚙️ How it works", "ℹ️ About"])
+tab_check, tab_chat, tab_ins, tab_how, tab_about = st.tabs(["🔍 Check my estimate", "💬 Ask your policy", "📊 Insights", "⚙️ How it works", "ℹ️ About"])
 
 # ================= CHECK =================
 with tab_check:
@@ -167,6 +168,7 @@ with tab_check:
                 status.write("**04 · SHOW** — building your risk report")
                 status.update(label=f"Done · policy read by {readby['policy']} · estimate read by {readby['estimate']}", state="complete", expanded=False)
             st.session_state.pop("items_editor", None)
+            st.session_state.update(pol_bytes=pol[0], pol_text=pdf_text(pol[0])[0], chat=[])
             st.session_state.update(policy=policy, est=estimate, readby=readby, files=(pol[1], est[1]), what=None)
 
     if "policy" in st.session_state:
@@ -279,6 +281,64 @@ with tab_check:
             x3.markdown("**This claim**  \n" + ("⚠️ In waiting period" if R["wait"] else "Waiting period: clear") + "  \n"
                         + (f"Sub-limit ₹{fmt(R['sub']['amount'])} applies" if R["sub"] else "No sub-limit applies") + "  \n"
                         + (f"Room over cap: insurer pays {R['ratio'] * 100:.1f}%" if R["ratio"] < 1 else "Room within cap"))
+
+        # ---- take action ----
+        with st.container(border=True):
+            st.markdown("#### Take action")
+            ac1, ac2 = st.columns([1, 1.6], gap="large")
+            with ac1:
+                st.markdown("**📄 Your risk report**")
+                st.caption("A one-page PDF with the numbers, every line item, the policy rules used and what to do before admission.")
+                st.download_button("⬇️ Download PDF report", report.pdf_report(R, est, policy, readby, ctx),
+                                   file_name="ClaimShield_risk_report.pdf", mime="application/pdf", type="primary", use_container_width=True)
+            with ac2:
+                st.markdown("**✉️ Email to the hospital billing desk**")
+                subj, body, mailto = report.hospital_email(R, est, policy)
+                st.caption(f"Subject: {subj}")
+                st.text_area("Drafted email (edit before sending)", body, height=230, label_visibility="collapsed")
+                st.link_button("Open in my email app", mailto)
+
+# ================= ASK YOUR POLICY =================
+with tab_chat:
+    st.markdown("### 💬 Ask your policy")
+    if "pol_bytes" not in st.session_state:
+        st.info("Run a check first (or click the one-click demo on the first tab) — then ask anything about that policy here.")
+    else:
+        st.caption(f"Answering from **{st.session_state.files[0]}**" + (" with Google Gemini — every answer quotes the clause it relies on." if API_KEY else
+                   " — AI key not set, so showing the closest matching clauses."))
+        chat_hist = st.session_state.setdefault("chat", [])
+        sugg = ["Is my surgery covered, and is there a waiting period?", "What is the room rent limit and what happens if I take a costlier room?",
+                "Are consumables like gloves and PPE kits covered?", "Is there a co-payment?", "How many days before admission are pre-hospitalisation expenses covered?"]
+        cols = st.columns(len(sugg))
+        picked = None
+        for c, q in zip(cols, sugg):
+            if c.button(q, use_container_width=True):
+                picked = q
+        for m in chat_hist:
+            with st.chat_message(m["role"], avatar="🛡️" if m["role"] == "assistant" else "🙂"):
+                st.markdown(m["content"])
+        q = st.chat_input("Ask about your policy — e.g. Is ambulance covered?") or picked
+        if q:
+            ans = None
+            with st.spinner("Reading your policy …"):
+                if API_KEY:
+                    try:
+                        R0 = analyze(st.session_state.policy, st.session_state.est, {"years_held": years}, None)
+                        ctx_txt = (f"procedure {st.session_state.est.get('procedure')}, estimate Rs {fmt(R0['total'])}, room Rs {fmt(R0['rent'])}/day for {R0['days']} days, "
+                                   f"policy held {years:g} years, Rs {fmt(R0['at_risk'])} at risk")
+                        ans, _ = ai.ask(st.session_state.pol_bytes, chat_hist, q, API_KEY, ctx_txt, MODEL)
+                    except Exception as e:
+                        ans = None
+                        st.session_state["chat_note"] = f"AI unavailable ({str(e)[:60]}) — showing matching clauses instead."
+                if not ans:
+                    hits = ai.keyword_answer(st.session_state.pol_text, q)
+                    ans = ("Closest clauses in your policy:\n\n" + "\n\n".join(f"> {h}" for h in hits)) if hits else \
+                          "I couldn't find this in the policy wording. Please check with your insurer or TPA."
+            chat_hist.extend([{"role": "user", "content": q}, {"role": "assistant", "content": ans}])
+            st.rerun()
+        if chat_hist and st.button("Clear chat"):
+            st.session_state.chat = []
+            st.rerun()
 
 # ================= INSIGHTS =================
 with tab_ins:

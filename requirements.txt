@@ -7,3 +7,4 @@ requests
 altair
 pytesseract
 Pillow
+reportlab
