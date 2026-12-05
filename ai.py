@@ -16,13 +16,17 @@ Return ONLY a JSON object with exactly these keys:
  "initial_waiting_days": number|null, "ped_months": number|null,
  "waiting_periods": [{"condition": string, "months": number}],
  "sublimits": [{"procedure": string, "amount": number}],
- "clauses": {"room": string, "proportionate": string, "copay": string, "consumables": string, "waiting": string, "sublimits": string}}
-Rules: room_cap is the per-day limit for a normal room (percent_si if stated as % of sum insured). proportionate_deduction is true if associated charges are reduced when room rent exceeds the limit. copay_pct is the co-payment on every claim (0 if none; ignore co-pays that only apply to people over 60). consumables_excluded is true if consumables are not payable. One waiting_periods entry per specific disease or procedure. Each clauses value is a short exact quote (max 30 words) from the policy, or "". Convert amounts like "Rs. 1,50,000" to 150000."""
+ "senior_copay": {"age": number, "pct": number, "additional": boolean}|null,
+ "status": {"room_cap": S, "icu_cap": S, "proportionate": S, "copay": S, "senior_copay": S, "consumables": S, "initial_waiting": S, "waiting": S, "sublimits": S},
+ "clauses": {"room": string, "icu": string, "proportionate": string, "copay": string, "senior": string, "consumables": string, "initial": string, "waiting": string, "sublimits": string}}
+where each S is "confirmed" (the policy states this rule and you extracted it), "not_applicable" (the policy explicitly says there is no such limit, e.g. "no room rent capping", "no co-payment"), or "unknown" (you could not find it). NEVER use not_applicable just because a rule is missing — use unknown.
+Rules: room_cap is the per-day limit for a normal room (percent_si if stated as % of sum insured). proportionate_deduction is true if associated charges are reduced when room rent exceeds the limit. copay_pct is the co-payment on every claim (0 if none). Age-based co-pay goes in senior_copay (additional=true if it is on top of the general co-pay). consumables_excluded is true if consumables are not payable. One waiting_periods entry per specific disease or procedure. Each clauses value is a short exact quote (max 30 words) from the policy, or "". Convert amounts like "Rs. 1,50,000" to 150000."""
 
 ESTIMATE_PROMPT = """You are reading an Indian hospital cost estimate / pro-forma bill (it may be a scan). Extract every line item.
 Return ONLY a JSON object:
 {"hospital": string|null, "patient": string|null, "procedure": string|null, "room_type": string|null,
- "room_rent_per_day": number|null, "days": number|null,
+ "room_rent_per_day": number|null, "days": number|null, "icu_days": number|null,
+ "stated_total": number|null,       // the TOTAL printed on the document, exactly as written
  "items": [{"description": string, "amount": number,
             "category": "room"|"icu"|"linked"|"consumable"|"medicine"|"diagnostic"|"implant"|"admin"}]}
 Categories: room = room/bed rent; icu = ICU; linked = doctor/surgeon/anaesthetist fees, OT, nursing, procedure charges; consumable = gloves, PPE, syringes, kits; medicine = pharmacy; diagnostic = lab/imaging/investigations; implant = lens/IOL, stent, prosthesis; admin = registration, admission, documentation, service charges. Do not include the total row."""
@@ -64,7 +68,34 @@ def clean_policy(p):
             "consumables_excluded": bool(p.get("consumables_excluded")), "nonpayable_items": list(p.get("nonpayable_items") or []),
             "waiting_periods": [{"condition": w["condition"], "months": _n(w.get("months"))} for w in p.get("waiting_periods") or [] if w.get("condition") and _n(w.get("months"))],
             "sublimits": [{"procedure": s["procedure"], "amount": _n(s.get("amount"))} for s in p.get("sublimits") or [] if s.get("procedure") and _n(s.get("amount"))],
-            "ped_months": _n(p.get("ped_months")), "clauses": p.get("clauses") or {}}
+            "ped_months": _n(p.get("ped_months")), "initial_waiting_days": _n(p.get("initial_waiting_days")),
+            "senior_copay": _senior(p.get("senior_copay")), "clauses": p.get("clauses") or {}, "status": _status(p)}
+
+
+RULES = ["room_cap", "icu_cap", "proportionate", "copay", "senior_copay", "consumables", "initial_waiting", "waiting", "sublimits"]
+
+
+def _senior(sc):
+    if not isinstance(sc, dict) or not _n(sc.get("age")) or not _n(sc.get("pct")):
+        return None
+    return {"age": _n(sc["age"]), "pct": _n(sc["pct"]), "additional": bool(sc.get("additional"))}
+
+
+def _status(p):
+    """Never let a missing rule read as 'no restriction': default unknown, confirmed only when a value was extracted."""
+    raw = p.get("status") if isinstance(p.get("status"), dict) else {}
+    st = {k: raw.get(k) if raw.get(k) in ("confirmed", "not_applicable", "unknown") else "unknown" for k in RULES}
+    has = {"room_cap": (p.get("room_cap") or {}).get("type") in ("amount", "percent_si"),
+           "icu_cap": (p.get("icu_cap") or {}).get("type") in ("amount", "percent_si"),
+           "copay": bool(_n(p.get("copay_pct"))), "senior_copay": bool(p.get("senior_copay")),
+           "waiting": bool(p.get("waiting_periods")), "sublimits": bool(p.get("sublimits")),
+           "initial_waiting": bool(_n(p.get("initial_waiting_days")))}
+    for k, v in has.items():
+        if v:
+            st[k] = "confirmed"
+        elif st[k] == "confirmed":  # model claimed confirmed but gave no value
+            st[k] = "unknown"
+    return st
 
 
 def clean_estimate(e, categorize):
@@ -72,8 +103,29 @@ def clean_estimate(e, categorize):
     items = [{"description": str(i["description"]), "amount": _n(i.get("amount")),
               "category": i.get("category") if i.get("category") in cats else categorize(str(i["description"]))}
              for i in e.get("items") or [] if i.get("description") and _n(i.get("amount"))]
-    d = _n(e.get("days"))
-    return {**e, "items": items, "room_rent_per_day": _n(e.get("room_rent_per_day")), "days": int(d) if d else None}
+    d, icu = _n(e.get("days")), _n(e.get("icu_days"))
+    return {**e, "items": items, "room_rent_per_day": _n(e.get("room_rent_per_day")), "days": int(d) if d else None,
+            "icu_days": int(icu) if icu else None, "stated_total": _n(e.get("stated_total"))}
+
+
+def _words(x):
+    return re.findall(r"[a-z0-9]+", str(x).lower().replace("rs.", "rs"))
+
+
+def verify_quote(quote, pages):
+    """Check an extracted clause against the PDF's own text. Returns (page_number or None, match_ratio)."""
+    w = _words(quote)
+    if len(w) < 4:
+        return None, 0.0
+    n = 4 if len(w) < 12 else 5
+    grams = {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+    best = (None, 0.0)
+    for pi, txt in enumerate(pages, 1):
+        pw = " " + " ".join(_words(txt)) + " "
+        hit = sum(1 for g in grams if f" {g} " in pw) / len(grams)
+        if hit > best[1]:
+            best = (pi, hit)
+    return (best[0], best[1]) if best[1] >= 0.6 else (None, best[1])
 
 
 ASK_PROMPT = """You are ClaimShield's policy assistant for an Indian health-insurance customer. The attached PDF is their policy wording.

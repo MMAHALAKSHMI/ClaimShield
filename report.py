@@ -72,6 +72,13 @@ def pdf_report(R, est, policy, readby, ctx):
                             ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
                             ("LINEAFTER", (0, 0), (1, 0), 2, colors.white)]))
     s += [kp]
+    if R.get("unknowns"):
+        s += [Spacer(1, 6), Paragraph(f"<font color='#b45309'><b>Could not confirm from the policy:</b> {_txt(', '.join(R['unknowns']))}. "
+                                      "Missing rules are not treated as covered; the amount at risk may be understated. Verify with the insurer/TPA.</font>", B)]
+    rc = R.get("recon")
+    if rc:
+        s += [Paragraph(("<font color='#15803d'><b>Bill check passed:</b> line items match the printed total of " + _r(rc["stated"]) + ".</font>") if rc["ok"] else
+                        (f"<font color='#c2410c'><b>Bill check failed:</b> line items add up to {_r(rc['sum'])} but the printed total is {_r(rc['stated'])}.</font>"), B)]
 
     groups = {}
     for r in R["rows"]:
@@ -88,13 +95,13 @@ def pdf_report(R, est, policy, readby, ctx):
         s.append(g)
 
     s.append(Paragraph("Line-by-line check", H))
-    rows = [["Item", "Category", "Amount", "Status", "ML risk", "At risk"]]
+    rows = [["Item", "Category", "Amount", "Status", "Sim. ML", "At risk"]]
     st_col = {"Safe": colors.HexColor("#15803d"), "Check": colors.HexColor("#b45309"), "Likely rejected": ORANGE}
     style = [("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e6f4f2")),
              ("FONT", (0, 1), (-1, -1), "Helvetica", 8.2), ("ALIGN", (2, 0), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP"),
              ("LINEBELOW", (0, 0), (-1, -1), .3, colors.HexColor("#e3e9ee"))]
     for i, r in enumerate(R["rows"], 1):
-        why = "; ".join(_txt(d["reason"]) for d in r["ded"]) or "Covered"
+        why = "; ".join([_txt(d["reason"]) for d in r["ded"]] + [_txt(f) for f in r.get("flags", [])]) or "Covered"
         rows.append([Paragraph(f"{_txt(r['description'])}<br/><font size='7' color='#6b7f8c'>{why}</font>", ParagraphStyle("c", parent=B, fontSize=8.2, leading=10)),
                      CATS[r["category"]], fmt(r["amount"]), r["status"], f"{r['prob'] * 100:.0f}%", fmt(r["at_risk"]) if r["at_risk"] else "-"])
         style.append(("TEXTCOLOR", (3, i), (3, i), st_col[r["status"]]))
@@ -111,18 +118,23 @@ def pdf_report(R, est, policy, readby, ctx):
     s.append(Paragraph("Policy rules used", H))
     cap = policy.get("room_cap") or {}
     capt = "No cap" if cap.get("type") == "none" else (f"{cap['value']:g}% of sum insured per day (= {_r(R['cap'])})" if cap.get("type") == "percent_si" else f"{_r(cap.get('value'))} per day")
-    rules = [["Sum insured", _r(policy.get("sum_insured")) if policy.get("sum_insured") else "—"], ["Room-rent cap", capt],
-             ["Proportionate deduction", "Applies" if policy.get("proportionate_deduction") else "Not mentioned"],
-             ["Consumables", "Not payable" if policy.get("consumables_excluded") else "Covered"], ["Co-payment", f"{policy.get('copay_pct') or 0:g}%"],
-             ["Sub-limits", ", ".join(f"{x['procedure']}: {_r(x['amount'])}" for x in policy.get("sublimits") or []) or "None found"],
-             ["Waiting periods", ", ".join(f"{w['condition']} ({int(w['months'])} mo)" for w in policy.get("waiting_periods") or []) or "None found"]]
+    stt = R.get("status", {})
+    lab = lambda k: {"confirmed": " [confirmed]", "not_applicable": " [not applicable]"}.get(stt.get(k), " [UNKNOWN - verify]")
+    icu = policy.get("icu_cap") or {}
+    icut = "No cap" if icu.get("type") in (None, "none") else (f"{icu['value']:g}% of sum insured per day" if icu.get("type") == "percent_si" else f"{_r(icu.get('value'))} per day")
+    rules = [["Sum insured", _r(policy.get("sum_insured")) if policy.get("sum_insured") else "—"], ["Room-rent cap", capt + lab("room_cap")], ["ICU cap", icut + lab("icu_cap")],
+             ["Proportionate deduction", ("Applies" if policy.get("proportionate_deduction") else "Not mentioned") + lab("proportionate")],
+             ["Consumables", ("Not payable" if policy.get("consumables_excluded") else "Covered") + lab("consumables")],
+             ["Co-payment", f"{R.get('copay', policy.get('copay_pct') or 0):g}%" + (" (incl. age-based)" if R.get("senior_applied") else "") + lab("copay")],
+             ["Sub-limits", (", ".join(f"{x['procedure']}: {_r(x['amount'])}" for x in policy.get("sublimits") or []) or "None found") + lab("sublimits")],
+             ["Waiting periods", (", ".join(f"{w['condition']} ({int(w['months'])} mo)" for w in policy.get("waiting_periods") or []) or "None found") + lab("waiting")]]
     t = Table([[Paragraph(f"<b>{a}</b>", SM), Paragraph(_txt(b), B)] for a, b in rules], colWidths=[40 * mm, 138 * mm])
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -2), .3, colors.HexColor("#e3e9ee"))]))
     s += [t, Spacer(1, 4), Paragraph(f"Policy read by: {_txt(readby.get('policy'))} · Estimate read by: {_txt(readby.get('estimate'))}", SM)]
 
     s += [Spacer(1, 14), Paragraph("ClaimShield is an academic prototype built by M Mahalakshmi, PGP, IIM Kozhikode, under the guidance of Dr. Radhakrishnan Pillai "
                                    "(Information Sciences). This report is an estimate based on the documents provided and is not insurance, medical or financial advice. "
-                                   "The final claim decision rests with the insurer/TPA.", SM)]
+                                   "The final claim decision rests with the insurer/TPA. The ML score is from a model trained on simulated claims and is indicative only.", SM)]
     doc.build(s)
     return buf.getvalue()
 
