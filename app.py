@@ -111,7 +111,7 @@ def read_documents(pol_bytes, est_bytes, status):
 
 # ---------------- header ----------------
 st.markdown(ui.HERO, unsafe_allow_html=True)
-tab_check, tab_ins, tab_how = st.tabs(["🔍 Check my estimate", "📊 Insights", "⚙️ How it works"])
+tab_check, tab_ins, tab_how, tab_about = st.tabs(["🔍 Check my estimate", "📊 Insights", "⚙️ How it works", "ℹ️ About"])
 
 # ================= CHECK =================
 with tab_check:
@@ -338,4 +338,37 @@ with tab_how:
         t1, t2 = st.columns(2)
         t1.markdown("- **Room-rent cap → proportionate cut:** a room above your cap cuts doctor, OT and nursing charges in the same ratio.\n- **Non-payable consumables:** gloves, PPE kits, syringes, admission kits, registration charges.")
         t2.markdown("- **Waiting periods & sub-limits:** cataract, hernia, gallbladder, joint replacement often carry 2–4 year waits and caps.\n- **Co-pay:** a fixed % of every admissible claim that you pay yourself.")
-    st.caption("IIM Kozhikode · Information Systems group project · Prototype for demonstration. Sample insurer and hospitals are fictional. Not insurance advice.")
+
+# ================= ABOUT =================
+with tab_about:
+    st.markdown(ui.ABOUT_HERO, unsafe_allow_html=True)
+    a1, a2 = st.columns(2, gap="large")
+    with a1:
+        with st.container(border=True):
+            st.markdown("#### The problem")
+            st.markdown("Patients find out what their health insurer won't pay only at discharge — after the money is spent. "
+                        "Room-rent caps, proportionate deductions, non-payable items, sub-limits, co-pay and waiting periods are buried in 30–40 page policy wordings that few people read.")
+        with st.container(border=True):
+            st.markdown("#### What ClaimShield does")
+            st.markdown("- Reads the **policy** and the **hospital estimate** (typed or scanned)\n"
+                        "- Turns the policy into a **rules table** with the exact clause behind each rule\n"
+                        "- Shows **₹ at risk on every line item** with a Safe / Check / Likely rejected flag\n"
+                        "- Lets the patient test **\"what if I switch rooms?\"** before admission")
+    with a2:
+        with st.container(border=True):
+            st.markdown("#### Technology")
+            st.markdown("| Layer | Tool |\n|---|---|\n| Text extraction & OCR | PyMuPDF, Tesseract |\n| GenAI rule extraction | Google Gemini |\n"
+                        "| Rules engine | Python |\n| Rejection model | scikit-learn Random Forest |\n| Web app & hosting | Streamlit Community Cloud |")
+        with st.container(border=True):
+            st.markdown("#### Data & privacy")
+            st.markdown("- **No database, nothing stored.** Uploaded files are processed in memory and discarded when the session ends.\n"
+                        "- The ML model is trained on **labelled synthetic claims** built on Indian policy rules (IRDAI non-payable list, room-rent caps, co-pay, sub-limits, waiting periods).\n"
+                        "- Sample insurers, policies and hospitals are **fictional**.")
+    with st.container(border=True):
+        st.markdown("#### Limitations & next steps")
+        st.markdown("- Production version: a database for user accounts and saved reports, and **real claim outcomes** to retrain the model\n"
+                    "- Senior-citizen co-pay, ICU caps and room-category (not ₹) limits\n"
+                    "- Direct integration with insurer / TPA pre-authorisation")
+    st.caption("ClaimShield is an academic prototype and not insurance, medical or financial advice. Always confirm coverage with your insurer or TPA.")
+
+st.markdown(ui.FOOTER, unsafe_allow_html=True)
