@@ -31,39 +31,41 @@ def keyword_policy(text):
 
     def sent(pat):
         m = re.search(r"[^.]*" + pat + r"[^.]*\.", t, re.I)
-        return m.group(0).strip()[:220] if m else ""
+        return m.group(0).strip()[-400:] if m else ""
 
     p = {"insurer": None, "plan": None, "sum_insured": None, "room_cap": {"type": "none", "value": None},
          "icu_cap": {"type": "none", "value": None}, "proportionate_deduction": False, "copay_pct": 0,
          "consumables_excluded": False, "nonpayable_items": [], "initial_waiting_days": None, "ped_months": None,
          "waiting_periods": [], "sublimits": [], "clauses": {}}
-    m = re.search(r"sum insured[^.]{0,40}?(?:rs\.?|₹|inr)\s*([\d,]+)", t, re.I)
+    m = re.search(r"sum insured[^.]{0,40}?(?:\brs\.?|₹|\binr)\s*(\d[\d,]*)", t, re.I)
     if m:
         p["sum_insured"] = num(m.group(1))
     m = re.search(r"([A-Z][\w&]+(?: [A-Z][\w&]+){0,3}) [—-] Policy Wording", t)
     if m:
         p["plan"] = m.group(1)
 
-    s = sent(r"room rent")
+    s = sent(r"(?:room rent|room,? boarding|boarding and nursing|room and boarding)[^.]*?(?:\brs\b|₹|\binr\b|%)")
     if s:
         p["clauses"]["room"] = s
         r = re.search(r"([\d.]+)\s*%\s*of (?:the )?sum insured", s, re.I)
         if r:
             p["room_cap"] = {"type": "percent_si", "value": float(r.group(1))}
         else:
-            r = re.search(r"(?:rs\.?|₹|inr)\s*([\d,]+)", s, re.I)
+            r = re.search(r"(?:\brs\.?|₹|\binr)\s*(\d[\d,]*)", s, re.I)
             if r:
                 p["room_cap"] = {"type": "amount", "value": num(r.group(1))}
     s = sent(r"(?:proportion|same proportion)")
     if s:
         p["proportionate_deduction"] = True
         p["clauses"]["proportionate"] = s
-    s = sent(r"co-?pay(?:ment)?")
-    if s:
-        p["clauses"]["copay"] = s
+    for s in re.findall(r"[^.]*co-?pay(?:ment)?[^.]*\.", t, re.I):
         r = re.search(r"(\d+)\s*%", s)
-        if r and not re.search(r"\bno co-?pay", s, re.I) and not re.search(r"aged? (?:above|over|below|60|61)", s, re.I):
-            p["copay_pct"] = float(r.group(1))
+        if r and not re.search(r"\bno co-?pay|additional|aged?\b|years? (?:or|and) above|senior", s, re.I):
+            p["copay_pct"] = float(r.group(1)); p["clauses"]["copay"] = s.strip()[:220]; break
+    else:
+        s = sent(r"co-?pay(?:ment)?")
+        if s:
+            p["clauses"]["copay"] = s
     s = sent(r"(?:non-payable|not payable|not covered|coverage is not available)") or sent(r"consumables")
     if s:
         p["clauses"]["consumables"] = s
@@ -80,20 +82,22 @@ def keyword_policy(text):
     m = re.search(r"pre-existing[^.]*?(\d+)\s*months", t, re.I)
     if m:
         p["ped_months"] = int(m.group(1))
-    conds = ["cataract", "hernia", "benign prostatic hypertrophy", "joint replacement", "gall bladder", "cholelithiasis",
+    conds = ["cataract", "hernia", "gall bladder stones", "cholecystectomy", "hydrocele", "benign prostatic hypertrophy", "joint replacement", "gall bladder", "cholelithiasis",
              "sinusitis", "hysterectomy", "piles", "fistula", "kidney stone", "tonsillectomy", "varicose veins"]
-    for s in re.findall(r"[^.]*waiting period of[^.]*\.", t, re.I):
-        r = re.search(r"waiting period of (\d+|one|two|three|four)\s*(months?|years?)", s, re.I)
-        if not r:
+    wait_sents = re.findall(r"[^.]*(?:waiting period of|until the expiry of|months of continuous coverage)[^.]*\.(?:[^.]*\.){0,1}", t, re.I)
+    for s in wait_sents:
+        r = re.search(r"(?:waiting period of|expiry of)\s*(\d+|one|two|three|four)\s*(months?|years?)", s, re.I)
+        if not r or re.search(r"pre-existing", s, re.I):
             continue
         n = WORDNUM.get(r.group(1).lower()) or int(r.group(1))
         months = n * 12 if "year" in r.group(2).lower() else n
         for c in conds:
-            if c in s.lower():
+            if c in s.lower() and not any(w["condition"] == c for w in p["waiting_periods"]):
                 p["waiting_periods"].append({"condition": c, "months": months})
-        p["clauses"].setdefault("waiting", s.strip()[:220])
+        if any(c in s.lower() for c in conds):
+            p["clauses"].setdefault("waiting", s.strip()[:220])
     for c in ["cataract", "knee replacement", "hip replacement", "hernia", "hysterectomy"]:
-        r = re.search(c + r"[^.]{0,60}?(?:rs\.?|₹|inr)\s*([\d,]+)", t, re.I)
+        r = re.search(c + r"[^.]{0,60}?(?:\brs\.?|₹|\binr)\s*(\d[\d,]*)", t, re.I)
         if r:
             p["sublimits"].append({"procedure": c, "amount": num(r.group(1))})
             p["clauses"].setdefault("sublimits", sent(c + r"[^.]{0,60}?(?:rs|₹|inr)\s*[\d,]+"))
@@ -109,7 +113,7 @@ def categorize(d):
              ("room", r"room|ward|bed charge|boarding"),
              ("medicine", r"pharmacy|medicine|drug|eye drop|injection"),
              ("diagnostic", r"investigation|lab|x-?ray|scan|ultrasound|\bct\b|mri|diagnostic|ecg|pathology|blood test"),
-             ("implant", r"implant|lens|iol|stent|prosthe|plate|screw|mesh")]
+             ("implant", r"\bimplant|\blens\b|\biol\b|stent|prosthe|\bplates?\b|\bscrews?\b|\bmesh\b")]
     for cat, pat in rules:
         if re.search(pat, d):
             return cat
@@ -133,9 +137,9 @@ def keyword_estimate(text):
 
     rent, days = g(r"(?:@|rs\.?|₹)\s*([\d,]+)\s*(?:/-)?\s*(?:per day|/day)"), g(r"(\d+)\s*days?")
     return {"hospital": lines[0] if lines else None,
-            "patient": g(r"patient\s*:\s*(.+?)(?= proposed| room| age|$)"),
-            "procedure": g(r"procedure\s*:\s*(.+?)(?= room category| expected|$)"),
-            "room_type": g(r"room category\s*:\s*(.+?)(?= expected|$)"),
+            "patient": g(r"patient(?: name)?\s*:?\s*(.+?)(?= proposed| room| age|$)"),
+            "procedure": g(r"procedure\s*:?\s*(.+?)(?= room category| expected| consultant| date|$)"),
+            "room_type": g(r"room category\s*:?\s*(.+?)(?= expected|$)"),
             "room_rent_per_day": num(rent) if rent else None, "days": int(days) if days else None, "items": items}
 
 
