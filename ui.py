@@ -8,11 +8,31 @@ html, body, [class*="css"], .stMarkdown, .stButton button, input, textarea, sele
 .block-container, [data-testid="stMainBlockContainer"] { padding-top: 3.4rem !important; max-width: 1260px; }
 footer, #MainMenu { visibility: hidden; }
 
+/* ---- background: soft colour glows + faint dot grid, slowly drifting ---- */
+.stApp, [data-testid="stApp"] {
+  background:
+    radial-gradient(900px 520px at 8% -8%, rgba(20,184,166,.20), transparent 60%),
+    radial-gradient(760px 460px at 102% 6%, rgba(249,115,22,.11), transparent 62%),
+    radial-gradient(1000px 640px at 50% 108%, rgba(15,118,110,.14), transparent 62%),
+    linear-gradient(180deg, #eef6f4 0%, #f6f8f7 45%, #eef4f6 100%) !important;
+  background-attachment: fixed !important;
+}
+.stApp::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background-image: radial-gradient(rgba(11,31,42,.07) 1px, transparent 1.2px); background-size: 22px 22px;
+  -webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.25)); mask-image: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.25)); }
+.stApp::after { content: ""; position: fixed; width: 520px; height: 520px; border-radius: 50%; pointer-events: none; z-index: 0;
+  right: -160px; top: 38%; background: radial-gradient(circle, rgba(20,184,166,.16), transparent 65%); filter: blur(10px);
+  animation: glowdrift 18s ease-in-out infinite; }
+@keyframes glowdrift { 0%,100% { transform: translate(0,0); } 50% { transform: translate(-220px,-120px); } }
+[data-testid="stHeader"] { background: transparent !important; }
+[class*="st-key-card"], [data-testid="stVerticalBlockBorderWrapper"] { background: #ffffff !important; padding: 1.1rem 1.3rem !important;
+  box-shadow: 0 6px 24px -16px rgba(11,31,42,.35); border-color: rgba(15,118,110,.14) !important; }
+
 /* ---- entrance animations ---- */
 @keyframes fadeUp { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
-[data-testid="stVerticalBlockBorderWrapper"] { animation: fadeUp .6s cubic-bezier(.2,.7,.2,1) both; border-radius: 18px !important;
+[class*="st-key-card"], [data-testid="stVerticalBlockBorderWrapper"] { animation: fadeUp .6s cubic-bezier(.2,.7,.2,1) both; border-radius: 18px !important;
   transition: transform .25s ease, box-shadow .25s ease; background: #fff; }
-[data-testid="stVerticalBlockBorderWrapper"]:hover { transform: translateY(-3px); box-shadow: 0 14px 34px -14px rgba(11,31,42,.25); }
+[class*="st-key-card"]:hover, [data-testid="stVerticalBlockBorderWrapper"]:hover { transform: translateY(-3px); box-shadow: 0 14px 34px -14px rgba(11,31,42,.25); }
 
 /* ---- tabs as pills ---- */
 .stTabs [data-baseweb="tab-list"], .stTabs [role="tablist"] { gap: 6px; border: 0 !important; background: #e9efee; padding: 6px; border-radius: 999px; width: fit-content; }
@@ -86,7 +106,7 @@ HERO = """<div class="hero"><div class="orb a"></div><div class="orb b"></div>
 ABOUT_HERO = """<div class="hero" style="padding:30px 40px"><div class="orb a"></div>
 <div class="hero-row"><div>
  <div style="font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:#5eead4;font-weight:700">About this project</div>
- <h1 style="font-size:34px !important">Built by M Mahalakshmi</h1>
+ <h1 style="font-size:34px !important">ClaimShield</h1>
  <div class="tag">PGP, IIM Kozhikode &nbsp;·&nbsp; Information Sciences<br>Under the guidance of <b>Dr. Radhakrishnan Pillai</b></div>
 </div></div></div>"""
 

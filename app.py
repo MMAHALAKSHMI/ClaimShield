@@ -225,7 +225,7 @@ with tab_check:
         # ---- what-if + actions ----
         w, a = st.columns(2, gap="large")
         with w:
-            with st.container(border=True):
+            with st.container(border=True, key="card1"):
                 st.markdown("#### What if I switch rooms?")
                 if R["rent"]:
                     cap, cur = R["cap"], R["rent"]
@@ -243,7 +243,7 @@ with tab_check:
                 else:
                     st.caption("No room rent found in the estimate.")
         with a:
-            with st.container(border=True):
+            with st.container(border=True, key="card2"):
                 st.markdown("#### What to do before admission")
                 by = lambda key: sum(d["amt"] for r in R["rows"] for d in r["ded"] if any(k in d["reason"] for k in key))
                 acts = []
@@ -265,7 +265,7 @@ with tab_check:
                 st.markdown("\n".join(f"{i}. {t}" for i, t in enumerate(acts, 1)))
 
         # ---- line items ----
-        with st.container(border=True):
+        with st.container(border=True, key="card3"):
             st.markdown("#### Line-by-line risk report")
             st.caption(f"Estimate read by {readby['estimate']} · **Status comes only from the policy rules.** "
                        "The *Simulated ML risk* column is a separate, indicative score from a model trained on synthetic claims — it never changes the status or the ₹ figures. "
@@ -300,7 +300,7 @@ with tab_check:
                             seen.add(key); st.markdown(f"**{d['reason']}** — <i>“{d['clause'][:220]}”</i> {verify_tag(d['clause'])}", unsafe_allow_html=True)
 
         # ---- rules ----
-        with st.container(border=True):
+        with st.container(border=True, key="card4"):
             st.markdown(f"#### Rules extracted from your policy  \n<span style='font-size:13px;color:#0f766e'>Policy read by {readby['policy']} · "
                         "every rule is <b>Confirmed</b>, <b>Not applicable</b> (policy explicitly says no such limit) or <b>Unknown</b> (not found — never treated as covered). "
                         "Edit anything the reader got wrong.</span>", unsafe_allow_html=True)
@@ -366,7 +366,7 @@ with tab_check:
                         + (f" · pre-existing waiting {int(policy['ped_months'])} months" if policy.get("ped_months") else ""))
 
         # ---- take action ----
-        with st.container(border=True):
+        with st.container(border=True, key="card5"):
             st.markdown("#### Take action")
             ac1, ac2 = st.columns([1, 1.6], gap="large")
             with ac1:
@@ -477,12 +477,12 @@ with tab_how:
              ("02 · UNDERSTAND", "LLM (GenAI)", "Google Gemini turns a long policy into a rules table — room cap, proportionate deduction, exclusions, waiting periods, sub-limits, co-pay — with the exact clause. A keyword reader is the fallback."),
              ("03 · PREDICT", "Rules engine + ML", "Applies the rules to every line item to compute ₹ at risk; a scikit-learn Random Forest trained on simulated labelled claims gives an indicative risk score. Every rule shows whether it was confirmed, not applicable or unknown."),
              ("04 · SHOW", "Streamlit web app", "Risk report with Eligible / Verification required / Partially payable / Potentially non-payable, the clause behind each cut, a “switch room” simulator and an analytics view.")]
-    for col, (n, t, d) in zip(h, steps):
-        with col.container(border=True):
+    for ci, (col, (n, t, d)) in enumerate(zip(h, steps)):
+        with col.container(border=True, key=f"cardhow{ci}"):
             st.markdown(f"<span style='color:#0f766e;font-family:monospace;font-size:12px'>{n}</span>", unsafe_allow_html=True)
             st.markdown(f"**{t}**")
             st.caption(d)
-    with st.container(border=True):
+    with st.container(border=True, key="card6"):
         st.markdown("**Why bills get cut — the four traps**")
         t1, t2 = st.columns(2)
         t1.markdown("- **Room-rent cap → proportionate cut:** a room above your cap cuts doctor, OT and nursing charges in the same ratio.\n- **Non-payable consumables:** gloves, PPE kits, syringes, admission kits, registration charges.")
@@ -493,27 +493,27 @@ with tab_about:
     st.markdown(ui.ABOUT_HERO, unsafe_allow_html=True)
     a1, a2 = st.columns(2, gap="large")
     with a1:
-        with st.container(border=True):
+        with st.container(border=True, key="card7"):
             st.markdown("#### The problem")
             st.markdown("Patients find out what their health insurer won't pay only at discharge — after the money is spent. "
                         "Room-rent caps, proportionate deductions, non-payable items, sub-limits, co-pay and waiting periods are buried in 30–40 page policy wordings that few people read.")
-        with st.container(border=True):
+        with st.container(border=True, key="card8"):
             st.markdown("#### What ClaimShield does")
             st.markdown("- Reads the **policy** and the **hospital estimate** (typed or scanned)\n"
                         "- Turns the policy into a **rules table** with the exact clause behind each rule\n"
                         "- Shows **₹ at risk on every line item** with a rules-based status (eligible, verify, partially payable, non-payable)\n"
                         "- Lets the patient test **\"what if I switch rooms?\"** before admission")
     with a2:
-        with st.container(border=True):
+        with st.container(border=True, key="card9"):
             st.markdown("#### Technology")
             st.markdown("| Layer | Tool |\n|---|---|\n| Text extraction & OCR | PyMuPDF, Tesseract |\n| GenAI rule extraction | Google Gemini |\n"
                         "| Rules engine | Python |\n| Rejection model | scikit-learn Random Forest |\n| Web app & hosting | Streamlit Community Cloud |")
-        with st.container(border=True):
+        with st.container(border=True, key="card10"):
             st.markdown("#### Data & privacy")
             st.markdown("- **No database.** Uploaded files are held only in temporary application session memory on the server. With your consent they are sent to Google Gemini for reading, under Google's data-use terms.\n"
                         "- The ML model is trained on **labelled synthetic claims** built on Indian policy rules (IRDAI non-payable list, room-rent caps, co-pay, sub-limits, waiting periods).\n"
                         "- Sample insurers, policies and hospitals are **fictional**.")
-    with st.container(border=True):
+    with st.container(border=True, key="card11"):
         st.markdown("#### Limitations & next steps")
         st.markdown("- The ML score is **simulated**: the production version needs **real claim outcomes** to train and validate it, plus a database for accounts and saved reports\n"
                     "- Room-category limits (e.g. \"single private room\") instead of ₹ caps, and restore/recharge benefit rules\n"
